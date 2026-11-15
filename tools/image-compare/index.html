@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="description" content="上傳兩張相同比例的圖片，自動對齊並拖曳分隔線比較差異。圖片只在本機處理。">
+    <meta name="theme-color" content="#f7f8f4">
+    <title>圖片對比 — 萬能工具箱</title>
+    <link rel="icon" type="image/svg+xml" href="../../assets/favicon.svg">
+    <link rel="stylesheet" href="../../site.css">
+    <link rel="stylesheet" href="style.css">
+</head>
+<body class="tool-page">
+    <a class="skip-link" href="#main-content">跳至主要內容</a>
+    <header class="site-header"><nav class="site-nav" aria-label="主要導覽">
+        <a class="brand" href="../../index.html"><span class="brand-mark"><svg aria-hidden="true"><use href="../../assets/icons.svg#toolbox"></use></svg></span>萬能工具箱</a>
+        <a class="back-link" href="../../index.html#all-tools"><svg aria-hidden="true"><use href="../../assets/icons.svg#arrow-left"></use></svg>所有工具</a>
+    </nav></header>
+    <div class="tool-intro"><div class="tool-title-row"><span class="tool-icon blue"><svg aria-hidden="true"><use href="../../assets/icons.svg#image"></use></svg></span><h1>圖片對比</h1></div></div>
+    <main id="main-content" class="tool-main compare-tool">
+        <div class="compare-topline"><svg aria-hidden="true"><use href="../../assets/icons.svg#shield"></use></svg>圖片僅在本機處理。</div>
+        <section class="upload-grid" aria-label="選擇對比圖片">
+            <article id="drop-a" class="upload-card panel" data-slot="a">
+                <div class="slot-heading"><span class="slot-mark">A</span><h2>左側圖片</h2></div>
+                <p id="info-a" class="slot-info">尚未選擇</p>
+                <button id="choose-a" class="button primary" type="button"><svg aria-hidden="true"><use href="../../assets/icons.svg#upload"></use></svg>選擇圖片</button>
+                <input id="input-a" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/bmp" hidden>
+            </article>
+            <article id="drop-b" class="upload-card panel" data-slot="b">
+                <div class="slot-heading"><span class="slot-mark">B</span><h2>右側圖片</h2></div>
+                <p id="info-b" class="slot-info">尚未選擇</p>
+                <button id="choose-b" class="button primary" type="button"><svg aria-hidden="true"><use href="../../assets/icons.svg#upload"></use></svg>選擇圖片</button>
+                <input id="input-b" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/bmp" hidden>
+            </article>
+        </section>
+        <p id="compare-status" class="compare-status" role="status" aria-live="polite"></p>
+        <section id="comparison-panel" class="comparison-panel panel" hidden aria-labelledby="comparison-title">
+            <div class="comparison-toolbar">
+                <div><h2 id="comparison-title">拖曳分隔線比較</h2><p id="comparison-size"></p></div>
+                <div class="comparison-actions"><button id="center-divider" class="button secondary" type="button">置中</button><button id="swap-images" class="button secondary" type="button">交換圖片</button></div>
+            </div>
+            <div id="comparison-stage" class="comparison-stage">
+                <img id="image-b" class="compare-image" alt="右側圖片">
+                <div class="compare-overlay"><img id="image-a" class="compare-image" alt="左側圖片"></div>
+                <span class="compare-label label-left">A</span><span class="compare-label label-right">B</span>
+                <div class="divider" aria-hidden="true"><span class="divider-handle">‹ ›</span></div>
+                <input id="comparison-slider" type="range" min="0" max="100" step="0.1" value="50" aria-label="圖片對比分隔線位置">
+            </div>
+            <div class="comparison-meta"><span id="name-a"></span><output id="split-value" for="comparison-slider">50%</output><span id="name-b"></span></div>
+        </section>
+        <details class="compare-limits"><summary>格式與尺寸限制</summary><p>支援 PNG、JPG、WebP、GIF、BMP；單張最大 50 MB、來源最多 5,000 萬像素。兩張圖片須為相同比例，尺寸可以不同。</p></details>
+        <noscript><p>請啟用 JavaScript 以使用圖片對比。</p></noscript>
+    </main>
+    <footer class="site-footer"><a class="footer-brand" href="../../index.html">萬能工具箱</a><a href="../../index.html#all-tools">所有工具 →</a></footer>
+    <script type="module" src="script.js"></script>
+</body>
+</html>

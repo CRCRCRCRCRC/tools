@@ -135,6 +135,29 @@ export async function imageToolsCases({ cdp, evaluate, click, input, navigate, v
     await screenshot('solid-color-desktop', true);
     console.log('PASS: solid-color replacement, exact selected RGB, preserved and opaque alpha modes.');
 
+    await navigate('tools/image-compare/index.html');
+    const comparisonImage = await fixture('comparison-noise.png', 48, 32, true);
+    await uploadTo('#input-a', [pattern]);
+    await uploadTo('#input-b', [comparisonImage]);
+    await until(() => evaluate('!document.querySelector("#comparison-panel").hidden && document.querySelector("#image-a").complete && document.querySelector("#image-b").complete'), 'aligned comparison images');
+    assert.ok((await evaluate('document.querySelector("#comparison-size").textContent')).includes('3 : 2'));
+    await input('#comparison-slider', 25);
+    assert.equal(await evaluate('document.querySelector("#comparison-stage").style.getPropertyValue("--split")'), '25%');
+    const compareSlider = await evaluate(`(() => {const b=document.querySelector('#comparison-slider').getBoundingClientRect();return {x:b.x,y:b.y,w:b.width,h:b.height};})()`);
+    await cdp('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', clickCount: 1, x: compareSlider.x + compareSlider.w * .8, y: compareSlider.y + compareSlider.h / 2 });
+    await cdp('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', clickCount: 1, x: compareSlider.x + compareSlider.w * .8, y: compareSlider.y + compareSlider.h / 2 });
+    assert.ok(Number(await evaluate('document.querySelector("#comparison-slider").value')) > 70, 'Divider drag updates comparison');
+    await click('#swap-images');
+    assert.ok((await evaluate('document.querySelector("#name-a").textContent')).includes('comparison-noise.png'));
+    const mismatchImage = await fixture('comparison-portrait.png', 32, 48);
+    await uploadTo('#input-b', [mismatchImage]);
+    await until(() => evaluate('document.querySelector("#comparison-panel").hidden && document.querySelector("#compare-status").classList.contains("error")'), 'comparison ratio mismatch');
+    assert.ok((await evaluate('document.querySelector("#compare-status").textContent')).includes('比例不同'));
+    await uploadTo('#input-b', [pattern]);
+    await until(() => evaluate('!document.querySelector("#comparison-panel").hidden'), 'comparison ratio restored');
+    await screenshot('image-compare-desktop', true);
+    console.log('PASS: same-ratio alignment, draggable divider, image swap, mismatch rejection.');
+
     await navigate('tools/perspective-correction/index.html');
     await uploadTo('#uploadInput', [pattern]);
     await until(() => evaluate('!document.querySelector("#resetBtn").disabled && document.querySelector("#editCanvas").width > 0'), 'perspective image');
@@ -228,6 +251,8 @@ export async function imageToolsCases({ cdp, evaluate, click, input, navigate, v
     await until(() => evaluate('document.querySelector("#advanced-frame").contentDocument?.title === "色度摳圖 — 萬能工具箱"'), 'integrated chroma-key tool');
     await click('[data-advanced-url*="image-solid-color"]');
     await until(() => evaluate('document.querySelector("#advanced-frame").contentDocument?.title === "圖片統一顏色 — 萬能工具箱"'), 'integrated solid-color tool');
+    await click('[data-advanced-url*="image-compare"]');
+    await until(() => evaluate('document.querySelector("#advanced-frame").contentDocument?.title === "圖片對比 — 萬能工具箱"'), 'integrated image comparison');
     await click('[data-advanced-url*="quadrilateral-blur"]');
     await until(() => evaluate('document.querySelector("#advanced-frame").contentDocument?.title === "四點區域模糊 — 萬能工具箱"'), 'integrated quadrilateral return');
     await screenshot('integrated-advanced-desktop', true);
@@ -242,9 +267,9 @@ export async function imageToolsCases({ cdp, evaluate, click, input, navigate, v
             await click('#advanced-tab'); await viewport(320); await noOverflow('integrated advanced tools');
         }
     }
-    for (const route of ['perspective-correction', 'quadrilateral-blur', 'pixel-color-replacer']) {
+    for (const route of ['perspective-correction', 'quadrilateral-blur', 'pixel-color-replacer', 'image-compare']) {
         await navigate(`tools/${route}/index.html`);
         for (const width of [320, 390, 768, 900, 1440]) { await viewport(width); await noOverflow(route + ' at ' + width); }
     }
-    console.log('PASS: all ten image tools at 320/390/768/900/1440 px and all integrated tabs.');
+    console.log('PASS: all eleven image tools at 320/390/768/900/1440 px and all integrated tabs.');
 }
