@@ -37,13 +37,21 @@
         <section id="comparison-panel" class="comparison-panel panel" hidden aria-labelledby="comparison-title">
             <div class="comparison-toolbar">
                 <div><h2 id="comparison-title">拖曳分隔線比較</h2><p id="comparison-size"></p></div>
-                <div class="comparison-actions"><button id="center-divider" class="button secondary" type="button">置中</button><button id="swap-images" class="button secondary" type="button">交換圖片</button></div>
+                <div class="comparison-controls">
+                    <div class="comparison-zoom" role="group" aria-label="預覽縮放">
+                        <button id="zoom-out" class="button secondary" type="button" aria-label="縮小" disabled>−</button>
+                        <button id="zoom-reset" class="button secondary" type="button" aria-label="縮放 100%，重設縮放">100%</button>
+                        <button id="zoom-in" class="button secondary" type="button" aria-label="放大">＋</button>
+                    </div>
+                    <div class="comparison-actions"><button id="center-divider" class="button secondary" type="button">分隔線置中</button><button id="swap-images" class="button secondary" type="button">交換圖片</button></div>
+                </div>
             </div>
-            <div id="comparison-stage" class="comparison-stage">
-                <img id="image-b" class="compare-image" alt="右側圖片">
-                <div class="compare-overlay"><img id="image-a" class="compare-image" alt="左側圖片"></div>
+            <p id="pan-help" class="pan-help" hidden>拖曳圖片移動。鍵盤可用方向鍵。</p>
+            <div id="comparison-stage" class="comparison-stage" tabindex="-1" role="group" aria-label="對比預覽">
+                <div class="compare-viewport compare-right"><img id="image-b" class="compare-image" alt="右側圖片"></div>
+                <div class="compare-viewport compare-left"><img id="image-a" class="compare-image" alt="左側圖片"></div>
                 <span class="compare-label label-left">A</span><span class="compare-label label-right">B</span>
-                <div class="divider" aria-hidden="true"><span class="divider-handle">‹ ›</span></div>
+                <div class="divider" aria-hidden="true"></div><span class="divider-handle" aria-hidden="true">‹ ›</span>
                 <input id="comparison-slider" type="range" min="0" max="100" step="0.1" value="50" aria-label="圖片對比分隔線位置">
             </div>
             <div class="comparison-meta"><span id="name-a"></span><output id="split-value" for="comparison-slider">50%</output><span id="name-b"></span></div>
