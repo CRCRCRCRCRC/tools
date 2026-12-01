@@ -46,15 +46,21 @@
                     <div class="comparison-actions"><button id="center-divider" class="button secondary" type="button">分隔線置中</button><button id="swap-images" class="button secondary" type="button">交換圖片</button></div>
                 </div>
             </div>
-            <p id="pan-help" class="pan-help" hidden>拖曳圖片移動。鍵盤可用方向鍵。</p>
-            <div id="comparison-stage" class="comparison-stage" tabindex="-1" role="group" aria-label="對比預覽">
-                <div class="compare-viewport compare-right"><img id="image-b" class="compare-image" alt="右側圖片"></div>
-                <div class="compare-viewport compare-left"><img id="image-a" class="compare-image" alt="左側圖片"></div>
-                <span class="compare-label label-left">A</span><span class="compare-label label-right">B</span>
-                <div class="divider" aria-hidden="true"></div><span class="divider-handle" aria-hidden="true">‹ ›</span>
-                <input id="comparison-slider" type="range" min="0" max="100" step="0.1" value="50" aria-label="圖片對比分隔線位置">
+            <p id="pan-help" class="pan-help">按 ＋／− 或 Ctrl＋滾輪縮放全圖，放大後可捲動查看。</p>
+            <div id="comparison-scroll" class="comparison-scroll" tabindex="-1" role="region" aria-label="對比預覽" aria-describedby="pan-help">
+                <div id="comparison-stage" class="comparison-stage">
+                    <div class="compare-viewport compare-right"><img id="image-b" class="compare-image" alt="右側圖片"></div>
+                    <div class="compare-viewport compare-left"><img id="image-a" class="compare-image" alt="左側圖片"></div>
+                    <span class="compare-label label-left">A</span><span class="compare-label label-right">B</span>
+                    <div class="divider" aria-hidden="true"></div><span class="divider-handle" aria-hidden="true">‹ ›</span>
+                </div>
             </div>
-            <div class="comparison-meta"><span id="name-a"></span><output id="split-value" for="comparison-slider">50%</output><span id="name-b"></span></div>
+            <div class="comparison-split">
+                <label for="comparison-slider">分隔線</label>
+                <input id="comparison-slider" type="range" min="0" max="100" step="0.1" value="50">
+                <output id="split-value" for="comparison-slider">50%</output>
+            </div>
+            <div class="comparison-meta"><span id="name-a"></span><span id="name-b"></span></div>
         </section>
         <details class="compare-limits"><summary>格式與尺寸限制</summary><p>支援 PNG、JPG、WebP、GIF、BMP；單張最大 50 MB、來源最多 5,000 萬像素。兩張圖片須為相同比例，尺寸可以不同。</p></details>
         <noscript><p>請啟用 JavaScript 以使用圖片對比。</p></noscript>
