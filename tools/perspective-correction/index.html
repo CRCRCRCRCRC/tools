@@ -984,7 +984,7 @@ body.embed .advanced-shell { width: 100%; height: 100dvh; max-height: none; min-
 
 <footer class="site-footer"><a class="footer-brand" href="../../index.html">萬能工具箱</a><a href="../../index.html#all-tools">所有工具 →</a></footer>
 
-<script src="refine.js"></script>
+<script src="refine.js?v=2"></script>
 <script>
 
 /* =========================================================
@@ -3300,14 +3300,17 @@ autoDetectBtn.onclick = async () => {
   try {
     await allowPaint();
     if (img !== source || points !== guide) return;
-    refined = refinePerspectiveQuad(source, guide);
-    if (!refined) {
+    const result = refinePerspectiveQuad(source, guide);
+    if (!result) {
       showToast("框線附近的邊緣不夠清楚，已保留原框。");
       return;
     }
+    refined = result.points;
     points = refined;
     draw();
-    showToast("已貼齊四邊，可以再微調。");
+    showToast(result.edgeCount === 4
+      ? "已貼齊四邊，可以再微調。"
+      : `已貼齊 ${result.edgeCount} 條邊，其餘沿用原框線。`);
   } catch (error) {
     console.error(error);
     showToast("無法分析這張圖片，已保留原框。");

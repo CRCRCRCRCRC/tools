@@ -238,6 +238,7 @@ export async function imageToolsCases({ cdp, evaluate, click, input, navigate, v
 
     await navigate('tools/perspective-correction/index.html');
     const targetQuad = [[244, 129], [597, 174], [551, 460], [205, 421]];
+    const cardQuad = [[228, 181], [422, 42], [683, 311], [478, 493]];
     const perspectiveFixtures = await evaluate(`(() => {
         const canvas = document.createElement('canvas');
         canvas.width = 800; canvas.height = 600;
@@ -251,13 +252,45 @@ export async function imageToolsCases({ cdp, evaluate, click, input, navigate, v
         ctx.closePath(); ctx.fillStyle = '#dcd3c0'; ctx.fill();
         ctx.fillStyle = '#343435';
         for (let i = 0; i < 9; i++) ctx.fillRect(265, 224 + i * 17, i % 2 ? 200 : 260, 6);
-        return { flat, target: canvas.toDataURL().split(',')[1] };
+        const target = canvas.toDataURL().split(',')[1];
+
+        const cardCorners = ${JSON.stringify(cardQuad)};
+        const mix = (a, b, t) => a.map((value, i) => value + (b[i] - value) * t);
+        const at = (u, v) => mix(mix(cardCorners[0], cardCorners[1], u), mix(cardCorners[3], cardCorners[2], u), v);
+        function region(u, v, right, bottom, color) {
+            ctx.beginPath(); ctx.moveTo(...at(u, v)); ctx.lineTo(...at(right, v));
+            ctx.lineTo(...at(right, bottom)); ctx.lineTo(...at(u, bottom));
+            ctx.closePath(); ctx.fillStyle = color; ctx.fill();
+        }
+        function card(missingRight) {
+            ctx.fillStyle = '#39261d'; ctx.fillRect(0, 0, 800, 600);
+            region(-.37, -.16, 1.17, 1.13, '#916b49');
+            ctx.save();
+            ctx.beginPath(); ctx.moveTo(...mix(cardCorners[3], cardCorners[0], .5));
+            for (const [i, corner] of cardCorners.entries()) ctx.arcTo(...corner, ...cardCorners[(i + 1) % 4], 12);
+            ctx.closePath(); ctx.clip();
+            // Several bands have almost the same grayscale luminance as the backing.
+            const colors = ['#2b386a', '#4b75cf', '#ece1d2', '#3b2724', '#4b75cf', '#cebba6', '#3b2724', '#f2eadf', '#4b75cf'];
+            for (const [i, color] of colors.entries()) region(-.01, i / colors.length, missingRight ? .79 : 1.01, (i + 1) / colors.length + .002, color);
+            for (let i = 0; i < 22; i++) {
+                const u = .09 + (i * 31 % 57) / 100;
+                const v = .04 + (i * 43 % 82) / 100;
+                region(u, v, u + .08, v + .036, i % 2 ? '#d5a997' : '#686174');
+            }
+            ctx.restore();
+            return canvas.toDataURL().split(',')[1];
+        }
+        return { flat, target, multicolor: card(false), partial: card(true) };
     })()`);
     const targetPhoto = path.join(temporary, 'perspective-target.png');
     const flatPhoto = path.join(temporary, 'perspective-flat.png');
+    const multicolorCard = path.join(temporary, 'perspective-multicolor-card.png');
+    const partialCard = path.join(temporary, 'perspective-partial-card.png');
     await Promise.all([
         writeFile(targetPhoto, Buffer.from(perspectiveFixtures.target, 'base64')),
-        writeFile(flatPhoto, Buffer.from(perspectiveFixtures.flat, 'base64'))
+        writeFile(flatPhoto, Buffer.from(perspectiveFixtures.flat, 'base64')),
+        writeFile(multicolorCard, Buffer.from(perspectiveFixtures.multicolor, 'base64')),
+        writeFile(partialCard, Buffer.from(perspectiveFixtures.partial, 'base64'))
     ]);
     await uploadTo('#uploadInput', [targetPhoto]);
     await until(() => evaluate('!document.querySelector("#resetBtn").disabled && document.querySelector("#editCanvas").width > 0'), 'perspective image');
@@ -289,6 +322,33 @@ export async function imageToolsCases({ cdp, evaluate, click, input, navigate, v
     await click('#confirmBtn');
     await until(() => evaluate('getComputedStyle(document.querySelector("#resultPage")).display !== "none" && document.querySelector("#resultCanvas").width > 330'), 'rectified local selection');
     await click('#backBtn');
+    const roughCard = [[214, 180], [421, 30], [697, 311], [480, 505]];
+    async function refineCard(file) {
+        const previousUrl = await evaluate('img.src');
+        await uploadTo('#uploadInput', [file]);
+        await until(() => evaluate(`img.src !== ${JSON.stringify(previousUrl)} && document.querySelector('#autoDetectBtn').disabled`), 'card loaded');
+        for (const [i, position] of roughCard.entries()) await movePerspectiveCorner(i, position);
+        const original = await evaluate('points');
+        await click('#autoDetectBtn');
+        await until(() => evaluate('!document.querySelector("#autoDetectBtn").disabled'), 'card edge fitting');
+        return original;
+    }
+    await refineCard(multicolorCard);
+    const fittedCard = await evaluate('points.map(p => [p.x, p.y])');
+    for (const [i, [x, y]] of fittedCard.entries()) {
+        assert.ok(Math.hypot(x - cardQuad[i][0], y - cardQuad[i][1]) < 4, `Card corner ${i + 1} should fit despite alternating colors: ${JSON.stringify(fittedCard)}`);
+    }
+    await screenshot('perspective-multicolor-preview', true);
+    const originalCard = await refineCard(partialCard);
+    const partialB = await evaluate('points');
+    assert.match(await evaluate('document.querySelector("#toast").textContent'), /已貼齊 3 條邊/);
+    for (const i of [1, 2]) {
+        const a = originalCard[1], b = originalCard[2], p = partialB[i];
+        assert.ok(Math.abs((b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x)) < 0.01,
+            'The edge without contrast stays on its original guide line');
+    }
+    assert.ok(Math.hypot(partialB[0].x - cardQuad[0][0], partialB[0].y - cardQuad[0][1]) < 4);
+    await click('#zoomIn');
     await uploadTo('#uploadInput', [flatPhoto]);
     await until(() => evaluate('img.src && zoom === 1 && document.querySelector("#autoDetectBtn").disabled'), 'new picture resets rough selection');
     await movePerspectiveCorner(0, [100, 95]);
@@ -299,7 +359,7 @@ export async function imageToolsCases({ cdp, evaluate, click, input, navigate, v
     assert.match(await evaluate('document.querySelector("#toast").textContent'), /保留原框/);
     await click('#resetBtn');
     assert.equal(await evaluate('document.querySelector("#autoDetectBtn").disabled'), true);
-    console.log('PASS: guided perspective refinement selects the intended edges amid clutter and preserves the rough frame without reliable edges.');
+    console.log('PASS: guided perspective refinement, rotated multicolor card, partial edges, and no-edge fallback.');
 
     await navigate('tools/quadrilateral-blur/index.html');
     await uploadTo('#fileInput', [pattern]);
