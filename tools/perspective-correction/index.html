@@ -506,10 +506,6 @@ button{
   font-weight:800;
 }
 
-.resultSpacer{
-  width:95px;
-}
-
 .darkBtn{
   border:
     1px solid #555;
@@ -549,8 +545,6 @@ button{
 
   max-width:100%;
   max-height:100%;
-
-  background:white;
 
   box-shadow:
     0 12px 45px
@@ -716,6 +710,14 @@ body { display: block; }
 .resultTop, .resultBottom { background: #fff; border-color: var(--border); color: var(--ink); }
 .darkBtn { background: #fff; color: var(--green); border: 1px solid var(--border); border-radius: 9px; }
 #resultWrap { background: repeating-conic-gradient(#edf0e8 0 25%, #fcfdfb 0 50%) 0 / 18px 18px; }
+#resultWrap.is-magnified { display: block; }
+#resultWrap.is-magnified #resultCanvas { width: calc(var(--result-width) * 2); height: auto; max-width: none; max-height: none; margin: auto; }
+.result-trim { flex: none; padding: 8px 14px; border-bottom: 1px solid var(--border); background: #fff; }
+.result-trim summary { width: fit-content; cursor: pointer; font-weight: 700; }
+.result-trim-fields { display: flex; flex-wrap: wrap; align-items: end; gap: 8px 12px; margin-top: 8px; }
+.result-trim-fields label { display: grid; gap: 4px; font-size: 14px; }
+.result-trim-fields input { width: 68px; min-height: 36px; padding: 4px 7px; border: 1px solid var(--border); border-radius: 6px; color: var(--ink); background: #fff; font: inherit; }
+.result-title-size { display: block; color: var(--muted); font-size: 14px; text-align: center; font-weight: 500; }
 #loading { background: #f7f8f4dd; color: var(--ink); }
 .spinner { border-color: #d7e1ce; border-top-color: var(--green); }
 body.embed .site-header, body.embed .tool-intro, body.embed .site-footer { display: none; }
@@ -934,14 +936,24 @@ body.embed .advanced-shell { width: 100%; height: 100dvh; max-height: none; min-
 
     <div class="resultTitle">
       校正結果
+      <span id="resultDimensions" class="result-title-size"></span>
     </div>
 
-
-    <div class="resultSpacer">
-    </div>
+    <button class="darkBtn" id="resultMagnify" type="button" aria-pressed="false">放大 2×</button>
 
   </div>
 
+  <details id="resultTrim" class="result-trim">
+    <summary>邊緣微裁（px）</summary>
+    <div class="result-trim-fields">
+      <label>左<input id="trimLeft" type="number" min="0" step="1" value="0"></label>
+      <label>右<input id="trimRight" type="number" min="0" step="1" value="0"></label>
+      <label>上<input id="trimTop" type="number" min="0" step="1" value="0"></label>
+      <label>下<input id="trimBottom" type="number" min="0" step="1" value="0"></label>
+      <label>透明圓角<input id="trimRadius" type="number" min="0" step="1" value="0"></label>
+      <button class="darkBtn" id="resetTrim" type="button">清除微裁</button>
+    </div>
+  </details>
 
   <div id="resultWrap">
 
@@ -990,7 +1002,7 @@ body.embed .advanced-shell { width: 100%; height: 100dvh; max-height: none; min-
 
 <footer class="site-footer"><a class="footer-brand" href="../../index.html">萬能工具箱</a><a href="../../index.html#all-tools">所有工具 →</a></footer>
 
-<script src="refine.js?v=5"></script>
+<script src="refine.js?v=6"></script>
 <script>
 
 /* =========================================================
@@ -1122,6 +1134,11 @@ const resultCtx =
     "2d"
   );
 
+const resultWrap = document.getElementById("resultWrap");
+const resultMagnify = document.getElementById("resultMagnify");
+const resultDimensions = document.getElementById("resultDimensions");
+const trimFields = ["trimLeft", "trimRight", "trimTop", "trimBottom", "trimRadius"].map(id => document.getElementById(id));
+let rectifiedOutput = null;
 
 
 /* =========================================================
@@ -4089,14 +4106,6 @@ async function rectify(){
       );
 
 
-    resultCanvas.width =
-      outputWidth;
-
-
-    resultCanvas.height =
-      outputHeight;
-
-
     const output =
       resultCtx.createImageData(
 
@@ -4265,14 +4274,10 @@ async function rectify(){
     }
 
 
-    resultCtx.putImageData(
-
-      output,
-
-      0,
-      0
-
-    );
+    rectifiedOutput = output;
+    document.getElementById("resultTrim").open = false;
+    magnifyResult(false);
+    resetResultTrim();
 
 
     resultPage.style.display =
@@ -4313,10 +4318,66 @@ document.getElementById(
    結果 / 下載
 ========================================================= */
 
+function renderResult(normalize = false) {
+  if (!rectifiedOutput) return;
+  const read = (field, max) => clamp(Math.round(field.valueAsNumber || 0), 0, max);
+  const [leftField, rightField, topField, bottomField, radiusField] = trimFields;
+  const { width: fullWidth, height: fullHeight } = rectifiedOutput;
+  const left = read(leftField, fullWidth - 2);
+  const right = read(rightField, fullWidth - left - 2);
+  const top = read(topField, fullHeight - 2);
+  const bottom = read(bottomField, fullHeight - top - 2);
+  const width = fullWidth - left - right;
+  const height = fullHeight - top - bottom;
+  const maxRadius = Math.floor(Math.min(width, height) / 2);
+  const radius = read(radiusField, maxRadius);
+  const values = [left, right, top, bottom, radius];
+  const maxima = [fullWidth - right - 2, fullWidth - left - 2, fullHeight - bottom - 2, fullHeight - top - 2, maxRadius];
+  trimFields.forEach((field, i) => {
+    field.max = maxima[i];
+    if (normalize) field.value = values[i];
+  });
+
+  if (resultCanvas.width !== width) resultCanvas.width = width;
+  if (resultCanvas.height !== height) resultCanvas.height = height;
+  resultCtx.putImageData(rectifiedOutput, -left, -top, left, top, width, height);
+  if (radius > 0) {
+    resultCtx.save();
+    resultCtx.globalCompositeOperation = "destination-in";
+    resultCtx.fillStyle = "#000";
+    resultCtx.beginPath();
+    resultCtx.roundRect(0, 0, width, height, radius);
+    resultCtx.fill();
+    resultCtx.restore();
+  }
+  resultCanvas.style.setProperty("--result-width", `${width}px`);
+  resultDimensions.textContent = `${width} × ${height}`;
+}
+
+function resetResultTrim() {
+  trimFields.forEach(field => { field.value = 0; });
+  renderResult(true);
+}
+
+function magnifyResult(magnified) {
+  resultWrap.classList.toggle("is-magnified", magnified);
+  resultMagnify.setAttribute("aria-pressed", String(magnified));
+  resultMagnify.textContent = magnified ? "適合視窗" : "放大 2×";
+}
+
+trimFields.forEach(field => {
+  field.addEventListener("input", () => renderResult());
+  field.addEventListener("change", () => renderResult(true));
+});
+document.getElementById("resetTrim").onclick = resetResultTrim;
+resultMagnify.onclick = () => magnifyResult(!resultWrap.classList.contains("is-magnified"));
+
 function closeResult(){
 
   resultPage.style.display =
     "none";
+
+  rectifiedOutput = null;
 
 }
 

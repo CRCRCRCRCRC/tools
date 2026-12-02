@@ -94,6 +94,12 @@ function sleeveInnerSides(edges, explicit) {
         selected.add(i);
         selected.add(i + 2);
     }
+    // A tight guide can already be on the card on one side and on the sleeve on the other.
+    if (edges.filter(Boolean).length === 4) {
+        edges.forEach((edge, i) => {
+            if (edge.inner?.clearSleeve && edges[(i + 2) % 4].distance < edge.inner.gap * 0.65) selected.add(i);
+        });
+    }
     return selected;
 }
 
@@ -329,6 +335,7 @@ function findPerspectiveEdge(measureContrast, start, end, radius, { inward = 0, 
     if (inner) {
         const gap = sleeve * (inner.offset + inner.slope / 2 - fit.offset - fit.slope / 2);
         let strongerInside = 0;
+        let faintOutside = 0;
         for (let i = 0; i < 11; i++) {
             const t = 0.15 + 0.07 * i;
             const x = start.x + (end.x - start.x) * t;
@@ -339,8 +346,10 @@ function findPerspectiveEdge(measureContrast, start, end, radius, { inward = 0, 
             const outside = measureContrast(x + nx * outerOffset, y + ny * outerOffset, nx * span, ny * span);
             const inside = measureContrast(x + nx * innerOffset, y + ny * innerOffset, nx * span, ny * span);
             if (inside > Math.max(12, outside * 1.15 + 5)) strongerInside++;
+            if (outside < 30) faintOutside++;
         }
-        edge.inner = { ...withLine(inner), gap, resemblesSleeve: strongerInside >= 6 };
+        edge.inner = { ...withLine(inner), gap, resemblesSleeve: strongerInside >= 6,
+            clearSleeve: strongerInside >= 6 && faintOutside >= 8 };
     }
     return edge;
 }
