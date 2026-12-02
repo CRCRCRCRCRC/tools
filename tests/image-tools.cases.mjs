@@ -237,10 +237,69 @@ export async function imageToolsCases({ cdp, evaluate, click, input, navigate, v
     console.log('PASS: whole-canvas zoom by button and Ctrl + wheel, scrollable edges, mouse and touch divider, swap and ratio validation.');
 
     await navigate('tools/perspective-correction/index.html');
-    await uploadTo('#uploadInput', [pattern]);
+    const targetQuad = [[244, 129], [597, 174], [551, 460], [205, 421]];
+    const perspectiveFixtures = await evaluate(`(() => {
+        const canvas = document.createElement('canvas');
+        canvas.width = 800; canvas.height = 600;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#666'; ctx.fillRect(0, 0, 800, 600);
+        const flat = canvas.toDataURL().split(',')[1];
+        ctx.strokeStyle = '#fff'; ctx.lineWidth = 8; ctx.strokeRect(32, 25, 736, 550);
+        const corners = ${JSON.stringify(targetQuad)};
+        ctx.beginPath(); ctx.moveTo(...corners[0]);
+        for (const corner of corners.slice(1)) ctx.lineTo(...corner);
+        ctx.closePath(); ctx.fillStyle = '#dcd3c0'; ctx.fill();
+        ctx.fillStyle = '#343435';
+        for (let i = 0; i < 9; i++) ctx.fillRect(265, 224 + i * 17, i % 2 ? 200 : 260, 6);
+        return { flat, target: canvas.toDataURL().split(',')[1] };
+    })()`);
+    const targetPhoto = path.join(temporary, 'perspective-target.png');
+    const flatPhoto = path.join(temporary, 'perspective-flat.png');
+    await Promise.all([
+        writeFile(targetPhoto, Buffer.from(perspectiveFixtures.target, 'base64')),
+        writeFile(flatPhoto, Buffer.from(perspectiveFixtures.flat, 'base64'))
+    ]);
+    await uploadTo('#uploadInput', [targetPhoto]);
     await until(() => evaluate('!document.querySelector("#resetBtn").disabled && document.querySelector("#editCanvas").width > 0'), 'perspective image');
     assert.equal(await evaluate('document.querySelector(".tool-intro h1").textContent'), '四點透視校正');
+    assert.equal(await evaluate('document.querySelector("#autoDetectBtn").disabled'), true);
+    async function movePerspectiveCorner(index, [x, y]) {
+        const coordinates = await evaluate(`(() => {
+            const canvas = document.querySelector('#editCanvas').getBoundingClientRect();
+            function view(point) {
+                const p = imageToScreen(point);
+                return {x: p.x + canvas.left, y: p.y + canvas.top};
+            }
+            return {from: view(points[${index}]), to: view({x:${x},y:${y}})};
+        })()`);
+        await dragMouse(coordinates.from, coordinates.to);
+    }
+    const roughQuad = [[222, 112], [615, 162], [577, 478], [185, 438]];
+    for (const [i, position] of roughQuad.entries()) await movePerspectiveCorner(i, position);
+    assert.equal(await evaluate('document.querySelector("#autoDetectBtn").disabled'), false);
+    await click('#zoomIn');
+    await click('#autoDetectBtn');
+    await until(() => evaluate('!document.querySelector("#autoDetectBtn").disabled'), 'local perspective edge fitting');
+    assert.equal(await evaluate('document.querySelector("#zoomText").textContent'), '140%');
+    const fittedCorners = await evaluate('points.map(p => [p.x, p.y])');
+    for (const [i, [x, y]] of fittedCorners.entries()) {
+        assert.ok(Math.hypot(x - targetQuad[i][0], y - targetQuad[i][1]) < 3, `Corner ${i + 1} should follow the user's target: ${JSON.stringify(fittedCorners)}`);
+    }
     await screenshot('perspective-desktop', true);
+    await click('#confirmBtn');
+    await until(() => evaluate('getComputedStyle(document.querySelector("#resultPage")).display !== "none" && document.querySelector("#resultCanvas").width > 330'), 'rectified local selection');
+    await click('#backBtn');
+    await uploadTo('#uploadInput', [flatPhoto]);
+    await until(() => evaluate('img.src && zoom === 1 && document.querySelector("#autoDetectBtn").disabled'), 'new picture resets rough selection');
+    await movePerspectiveCorner(0, [100, 95]);
+    const flatGuide = await evaluate('points');
+    await click('#autoDetectBtn');
+    await until(() => evaluate('!document.querySelector("#autoDetectBtn").disabled'), 'perspective with no nearby edges');
+    assert.deepEqual(await evaluate('points'), flatGuide, 'An unreliable detection keeps all four corners');
+    assert.match(await evaluate('document.querySelector("#toast").textContent'), /保留原框/);
+    await click('#resetBtn');
+    assert.equal(await evaluate('document.querySelector("#autoDetectBtn").disabled'), true);
+    console.log('PASS: guided perspective refinement selects the intended edges amid clutter and preserves the rough frame without reliable edges.');
 
     await navigate('tools/quadrilateral-blur/index.html');
     await uploadTo('#fileInput', [pattern]);
