@@ -696,6 +696,13 @@ body { display: block; }
 .refine-help:not([hidden]) { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 5px 14px; }
 .sleeve-option { display: inline-flex; align-items: center; gap: 6px; min-height: 26px; cursor: pointer; }
 .sleeve-option input { width: 16px; height: 16px; margin: 0; accent-color: var(--green); }
+.refine-options, .edge-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.refine-options { gap: 10px; }
+#edgeMode, .edge-buttons .btn { min-height: 36px; padding: 5px 10px; font-size: 14px; }
+.edge-buttons .btn[aria-pressed="true"] { background: #fff2d1; border-color: #b88b2d; color: #684e14; }
+.edge-panel { flex: none; padding: 5px 14px 8px; border-top: 1px solid var(--border); }
+.edge-instruction { margin: 5px 0 0; color: var(--muted); font-size: 14px; }
+#editCanvas.is-marking-edge { cursor: crosshair; }
 #stage { background: repeating-conic-gradient(#edf0e8 0 25%, #fcfdfb 0 50%) 0 / 18px 18px; }
 #bottomBar { background: #fff; border-top: 1px solid var(--border); }
 .confirmBtn, .downloadBtn { background: var(--green); color: #fff; border-radius: 9px; }
@@ -791,7 +798,19 @@ body.embed .advanced-shell { width: 100%; height: 100dvh; max-height: none; min-
 
   <div id="refineHelp" class="refine-help" hidden>
     <span>先粗框，再按「精準貼邊」。</span>
-    <label class="sleeve-option"><input id="sleeveInner" type="checkbox">卡套內緣</label>
+    <div class="refine-options">
+      <label class="sleeve-option"><input id="sleeveInner" type="checkbox">卡套內緣</label>
+      <button id="edgeMode" class="btn" type="button" aria-controls="edgePanel" aria-expanded="false">指定邊線</button>
+    </div>
+  </div>
+  <div id="edgePanel" class="edge-panel" hidden>
+    <div class="edge-buttons" role="group" aria-label="選擇要指定的邊">
+      <button class="btn" type="button" data-edge="0" aria-pressed="true">上邊</button>
+      <button class="btn" type="button" data-edge="1" aria-pressed="false">右邊</button>
+      <button class="btn" type="button" data-edge="2" aria-pressed="false">下邊</button>
+      <button class="btn" type="button" data-edge="3" aria-pressed="false">左邊</button>
+    </div>
+    <p id="edgeInstruction" class="edge-instruction" role="status"></p>
   </div>
 
   <div id="stage">
@@ -1191,6 +1210,15 @@ let draggedPoint =
 
 let dragStartPoint = null;
 let previousRefinement = null;
+const markedEdges = new Map();
+const edgePanel = document.getElementById("edgePanel");
+const edgeMode = document.getElementById("edgeMode");
+const edgeInstruction = document.getElementById("edgeInstruction");
+const edgeButtons = [...edgePanel.querySelectorAll("[data-edge]")];
+const sideNames = ["上邊", "右邊", "下邊", "左邊"];
+let selectedEdge = 0;
+let firstEdgePoint = null;
+let edgePointer = null;
 
 
 let dragPointerId =
@@ -1794,6 +1822,9 @@ function resetPoints(){
   autoDetectBtn.disabled = true;
   dragStartPoint = null;
   previousRefinement = null;
+  markedEdges.clear();
+  selectedEdge = 0;
+  setEdgeMode(false);
 
 
   const padX = img.naturalWidth * 0.07;
@@ -2119,6 +2150,8 @@ function draw(){
 
     }
   );
+
+  if (!edgePanel.hidden) drawEdgeMarkers(screenPoints);
 
 }
 
@@ -2493,6 +2526,132 @@ function hideLoupe(){
 
 
 /* =========================================================
+   指定邊線
+========================================================= */
+
+function showEdgeInstruction(message) {
+  edgeButtons.forEach((button, i) => {
+    button.setAttribute("aria-pressed", String(i === selectedEdge));
+    button.textContent = sideNames[i] + (markedEdges.has(i) ? " ✓" : "");
+  });
+  edgeInstruction.textContent = message ?? `在${sideNames[selectedEdge]}的直線部分點第一點。`;
+}
+
+function cancelEdgePointer() {
+  if (edgePointer && canvas.hasPointerCapture(edgePointer.id)) canvas.releasePointerCapture(edgePointer.id);
+  edgePointer = null;
+  hideLoupe();
+}
+
+function setEdgeMode(enabled) {
+  cancelEdgePointer();
+  firstEdgePoint = null;
+  edgePanel.hidden = !enabled;
+  edgeMode.setAttribute("aria-expanded", String(enabled));
+  edgeMode.textContent = enabled ? "完成指定" : "指定邊線";
+  canvas.classList.toggle("is-marking-edge", enabled);
+  if (enabled) showEdgeInstruction();
+}
+
+edgeMode.onclick = () => {
+  setEdgeMode(edgePanel.hidden);
+  draw();
+};
+
+for (const button of edgeButtons) {
+  button.onclick = () => {
+    cancelEdgePointer();
+    selectedEdge = Number(button.dataset.edge);
+    firstEdgePoint = null;
+    showEdgeInstruction();
+    draw();
+  };
+}
+
+function drawEdgeMarkers(screenPoints) {
+  const a = screenPoints[selectedEdge];
+  const b = screenPoints[(selectedEdge + 1) % 4];
+  ctx.save();
+  ctx.strokeStyle = "#ffce63";
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(a.x, a.y);
+  ctx.lineTo(b.x, b.y);
+  ctx.stroke();
+
+  if (firstEdgePoint && edgePointer?.point) {
+    const start = imageToScreen(firstEdgePoint);
+    const end = imageToScreen(edgePointer.point);
+    ctx.setLineDash([6, 5]);
+    ctx.beginPath();
+    ctx.moveTo(start.x, start.y);
+    ctx.lineTo(end.x, end.y);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  for (const point of [firstEdgePoint, edgePointer?.point]) {
+    if (!point) continue;
+    const p = imageToScreen(point);
+    ctx.fillStyle = "#ffce63";
+    ctx.strokeStyle = "#392b12";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, 5, 0, 2 * Math.PI);
+    ctx.fill();
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function intersectMarkedEdges(quad, locks) {
+  const lines = quad.map((point, i) => locks.get(i) ?? perspectiveLine(point, quad[(i + 1) % 4]));
+  const corners = intersectPerspectiveLines(lines);
+  if (corners.some(p => !p || !Number.isFinite(p.x) || !Number.isFinite(p.y) ||
+    p.x < -0.01 || p.y < -0.01 || p.x > img.naturalWidth + 0.01 || p.y > img.naturalHeight + 0.01)) return null;
+  const bounded = corners.map(({ x, y }) => ({ x: clamp(x, 0, img.naturalWidth), y: clamp(y, 0, img.naturalHeight) }));
+  const sameWinding = cross(bounded[0], bounded[1], bounded[2]) * cross(points[0], points[1], points[2]) > 0;
+  return validQuad(bounded) && sameWinding ? bounded : null;
+}
+
+function edgeImagePoint(pointer) {
+  const point = screenToImage(pointer);
+  return point.x >= 0 && point.x <= img.naturalWidth && point.y >= 0 && point.y <= img.naturalHeight ? point : null;
+}
+
+function updateEdgePointer(pointer) {
+  edgePointer.point = edgeImagePoint(pointer);
+  if (edgePointer.point) showLoupe(edgePointer.point, pointer);
+  else hideLoupe();
+  draw();
+}
+
+function acceptEdgePoint(point) {
+  const name = sideNames[selectedEdge];
+  if (!firstEdgePoint) {
+    firstEdgePoint = point;
+    showEdgeInstruction(`再點${name}的第二點，兩點盡量隔遠一點。`);
+    return;
+  }
+  if (pointDistance(firstEdgePoint, point) * getScale() < 12) {
+    showEdgeInstruction("兩點太近，請在同一條邊上點更遠的位置。");
+    return;
+  }
+  const line = perspectiveLine(firstEdgePoint, point);
+  const locks = new Map(markedEdges).set(selectedEdge, line);
+  const updated = intersectMarkedEdges(points, locks);
+  firstEdgePoint = null;
+  if (!updated) {
+    showEdgeInstruction("延伸後與相鄰邊的交點不在照片內，請重點這一邊。");
+    return;
+  }
+  markedEdges.set(selectedEdge, line);
+  points = updated;
+  previousRefinement = null;
+  autoDetectBtn.disabled = false;
+  showEdgeInstruction(`已指定${name}。可選另一邊，或按 ✓ 校正。`);
+}
+
+/* =========================================================
    Pointer
 ========================================================= */
 
@@ -2533,6 +2692,14 @@ canvas.addEventListener(
     const pointer =
       pointerPosition(e);
 
+    if (!edgePanel.hidden) {
+      if (e.isPrimary && e.button === 0 && !edgePointer && edgeImagePoint(pointer)) {
+        edgePointer = { id: e.pointerId, point: null };
+        canvas.setPointerCapture(e.pointerId);
+        updateEdgePointer(pointer);
+      }
+      return;
+    }
 
     const screenPoints =
       points.map(
@@ -2680,6 +2847,10 @@ canvas.addEventListener(
     const pointer =
       pointerPosition(e);
 
+    if (edgePointer?.id === e.pointerId) {
+      updateEdgePointer(pointer);
+      return;
+    }
 
     /*
     拖四角
@@ -2816,12 +2987,22 @@ canvas.addEventListener(
 
 function endPointer(e){
 
+  if (edgePointer?.id === e.pointerId) {
+    const point = e.type === "pointerup" ? edgeImagePoint(pointerPosition(e)) : null;
+    cancelEdgePointer();
+    if (point) acceptEdgePoint(point);
+    draw();
+    return;
+  }
+
   if(
     e.pointerId ===
     dragPointerId
   ){
 
     if (dragStartPoint && pointDistance(dragStartPoint, points[draggedPoint]) > 0.5) {
+      markedEdges.delete(draggedPoint);
+      markedEdges.delete((draggedPoint + 3) % 4);
       previousRefinement = null;
       autoDetectBtn.disabled = false;
     }
@@ -2888,6 +3069,11 @@ canvas.addEventListener(
   endPointer
 );
 
+canvas.addEventListener("lostpointercapture", event => {
+  if (edgePointer?.id !== event.pointerId) return;
+  cancelEdgePointer();
+  draw();
+});
 
 
 /* =========================================================
@@ -3294,6 +3480,10 @@ function updateZoomText(){
 
 autoDetectBtn.onclick = async () => {
   if (!img || autoDetectBtn.disabled) return;
+  if (markedEdges.size === 4) {
+    showToast("四邊都已指定，可直接按 ✓ 校正。");
+    return;
+  }
   if (!validQuad(points)) {
     showToast("請先把四角調整成不交叉的框。");
     return;
@@ -3319,11 +3509,15 @@ autoDetectBtn.onclick = async () => {
       showToast("框線附近的邊緣不夠清楚，已保留原框。");
       return;
     }
-    refined = result.points;
+    refined = markedEdges.size ? intersectMarkedEdges(result.points, markedEdges) : result.points;
+    if (!refined) {
+      showToast("自動找到的邊無法與指定邊線組成有效框，已保留目前的框。");
+      return;
+    }
     points = refined;
     previousRefinement = { guide, result: refined };
     draw();
-    showToast(result.usedInner ? "已優先調整卡片內緣，請確認框線。" : result.edgeCount === 4
+    showToast(markedEdges.size ? "已保留指定邊線，請確認其餘邊。" : result.usedInner ? "已優先調整卡片內緣，請確認框線。" : result.edgeCount === 4
       ? "已調整四邊，請確認框線。"
       : `只找到 ${result.edgeCount} 條候選邊，其餘沿用原框線。`);
   } catch (error) {

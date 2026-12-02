@@ -490,6 +490,64 @@ export async function imageToolsCases({ cdp, evaluate, click, input, navigate, v
     }
     assert.match(await evaluate('document.querySelector("#toast").textContent'), /已調整四邊/);
     await screenshot('perspective-backed-card-preview', true);
+    const between = (a, b, t) => a.map((value, i) => value + (b[i] - value) * t);
+    await movePerspectiveCorner(0, between(backedCardQuad[0], backedCardQuad[3], -.045));
+    await movePerspectiveCorner(1, between(backedCardQuad[1], backedCardQuad[2], -.045));
+    const shiftedFrame = await evaluate('points');
+    async function markEdgePoint([x, y]) {
+        const position = await evaluate(`(() => {
+            const rect = canvas.getBoundingClientRect();
+            const point = imageToScreen({x:${x}, y:${y}});
+            return { x: point.x + rect.left, y: point.y + rect.top };
+        })()`);
+        await cdp('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', clickCount: 1, ...position });
+        assert.equal(await evaluate('loupe.style.display'), 'block');
+        await cdp('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', clickCount: 1, ...position });
+    }
+    await click('#edgeMode');
+    const topFirst = between(backedCardQuad[0], backedCardQuad[1], .18);
+    await markEdgePoint(topFirst);
+    await markEdgePoint(topFirst);
+    assert.match(await evaluate('edgeInstruction.textContent'), /兩點太近/);
+    assert.deepEqual(await evaluate('points'), shiftedFrame);
+    await markEdgePoint(between(backedCardQuad[0], backedCardQuad[1], .82));
+    assert.match(await evaluate('edgeInstruction.textContent'), /已指定上邊/);
+    const markedTop = await evaluate('points');
+    assert.ok(Math.hypot(markedTop[0].x - shiftedFrame[0].x, markedTop[0].y - shiftedFrame[0].y) > 6);
+    const distanceToLine = ({x, y}, [a, b], [c, d]) => Math.abs((c - a) * (y - b) - (d - b) * (x - a)) / Math.hypot(c - a, d - b);
+    for (const i of [0, 1]) {
+        assert.ok(distanceToLine(markedTop[i], backedCardQuad[0], backedCardQuad[1]) < 1.25);
+        const a = shiftedFrame[i], b = shiftedFrame[i === 0 ? 3 : 2];
+        assert.ok(distanceToLine(markedTop[i], [a.x, a.y], [b.x, b.y]) < .001, 'The corner stays on its neighboring side');
+    }
+    for (const i of [2, 3]) {
+        assert.ok(Math.hypot(markedTop[i].x - shiftedFrame[i].x, markedTop[i].y - shiftedFrame[i].y) < .001);
+    }
+    await click('#edgeMode');
+    await click('#autoDetectBtn');
+    await until(() => evaluate('!document.querySelector("#autoDetectBtn").disabled'), 'auto fit around the specified edge');
+    assert.ok(await evaluate(`(() => {
+        const {a, b, c} = markedEdges.get(0);
+        return points.slice(0, 2).every(p => Math.abs(a * p.x + b * p.y + c) < .001);
+    })()`), 'Auto fit preserves the manually specified line');
+    await viewport(320, 844);
+    await click('#edgeMode');
+    await noOverflow('straight-edge controls at 320 px');
+    await viewport(1440);
+    for (const i of [1, 2, 3]) {
+        const a = backedCardQuad[i], b = backedCardQuad[(i + 1) % 4];
+        await click(`[data-edge="${i}"]`);
+        await markEdgePoint(between(a, b, .18));
+        await markEdgePoint(between(a, b, .82));
+    }
+    const fourMarkedCorners = await evaluate('points');
+    assert.equal(await evaluate('markedEdges.size'), 4);
+    for (const [i, point] of fourMarkedCorners.entries()) {
+        assert.ok(Math.hypot(point.x - backedCardQuad[i][0], point.y - backedCardQuad[i][1]) < 3,
+            `Four selected lines should meet at the actual slanted corners: ${JSON.stringify(fourMarkedCorners)}`);
+    }
+    await screenshot('perspective-marked-edges', true);
+    await click('#edgeMode');
     await click('#zoomIn');
     await uploadTo('#uploadInput', [flatPhoto]);
     await until(() => evaluate('img.src && zoom === 1 && document.querySelector("#autoDetectBtn").disabled'), 'new picture resets rough selection');
@@ -501,7 +559,7 @@ export async function imageToolsCases({ cdp, evaluate, click, input, navigate, v
     assert.match(await evaluate('document.querySelector("#toast").textContent'), /保留原框/);
     await click('#resetBtn');
     assert.equal(await evaluate('document.querySelector("#autoDetectBtn").disabled'), true);
-    console.log('PASS: guided perspective fitting, card and sleeve edges, exact trim, transparent corners, and PNG export.');
+    console.log('PASS: guided perspective fitting, exact two-point edge intersections, sleeve edges, trim, and PNG export.');
 
     await navigate('tools/quadrilateral-blur/index.html');
     await uploadTo('#fileInput', [pattern]);
