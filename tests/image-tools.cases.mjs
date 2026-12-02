@@ -262,9 +262,12 @@ export async function imageToolsCases({ cdp, evaluate, click, input, navigate, v
             ctx.lineTo(...at(right, bottom)); ctx.lineTo(...at(u, bottom));
             ctx.closePath(); ctx.fillStyle = color; ctx.fill();
         }
-        function card(missingRight) {
+        function card(missingRight, scale = 1) {
+            canvas.width = 800 * scale; canvas.height = 600 * scale;
+            ctx.scale(scale, scale);
             ctx.fillStyle = '#39261d'; ctx.fillRect(0, 0, 800, 600);
             region(-.37, -.16, 1.17, 1.13, '#916b49');
+            if (scale > 1) region(.06, .998, .94, 1.004, '#c28142');
             ctx.save();
             ctx.beginPath(); ctx.moveTo(...mix(cardCorners[3], cardCorners[0], .5));
             for (const [i, corner] of cardCorners.entries()) ctx.arcTo(...corner, ...cardCorners[(i + 1) % 4], 12);
@@ -280,17 +283,19 @@ export async function imageToolsCases({ cdp, evaluate, click, input, navigate, v
             ctx.restore();
             return canvas.toDataURL().split(',')[1];
         }
-        return { flat, target, multicolor: card(false), partial: card(true) };
+        return { flat, target, multicolor: card(false), partial: card(true), highRes: card(false, 3) };
     })()`);
     const targetPhoto = path.join(temporary, 'perspective-target.png');
     const flatPhoto = path.join(temporary, 'perspective-flat.png');
     const multicolorCard = path.join(temporary, 'perspective-multicolor-card.png');
     const partialCard = path.join(temporary, 'perspective-partial-card.png');
+    const highResCard = path.join(temporary, 'perspective-high-res-card.png');
     await Promise.all([
         writeFile(targetPhoto, Buffer.from(perspectiveFixtures.target, 'base64')),
         writeFile(flatPhoto, Buffer.from(perspectiveFixtures.flat, 'base64')),
         writeFile(multicolorCard, Buffer.from(perspectiveFixtures.multicolor, 'base64')),
-        writeFile(partialCard, Buffer.from(perspectiveFixtures.partial, 'base64'))
+        writeFile(partialCard, Buffer.from(perspectiveFixtures.partial, 'base64')),
+        writeFile(highResCard, Buffer.from(perspectiveFixtures.highRes, 'base64'))
     ]);
     await uploadTo('#uploadInput', [targetPhoto]);
     await until(() => evaluate('!document.querySelector("#resetBtn").disabled && document.querySelector("#editCanvas").width > 0'), 'perspective image');
@@ -323,11 +328,11 @@ export async function imageToolsCases({ cdp, evaluate, click, input, navigate, v
     await until(() => evaluate('getComputedStyle(document.querySelector("#resultPage")).display !== "none" && document.querySelector("#resultCanvas").width > 330'), 'rectified local selection');
     await click('#backBtn');
     const roughCard = [[214, 180], [421, 30], [697, 311], [480, 505]];
-    async function refineCard(file) {
+    async function refineCard(file, scale = 1) {
         const previousUrl = await evaluate('img.src');
         await uploadTo('#uploadInput', [file]);
         await until(() => evaluate(`img.src !== ${JSON.stringify(previousUrl)} && document.querySelector('#autoDetectBtn').disabled`), 'card loaded');
-        for (const [i, position] of roughCard.entries()) await movePerspectiveCorner(i, position);
+        for (const [i, [x, y]] of roughCard.entries()) await movePerspectiveCorner(i, [x * scale, y * scale]);
         const original = await evaluate('points');
         await click('#autoDetectBtn');
         await until(() => evaluate('!document.querySelector("#autoDetectBtn").disabled'), 'card edge fitting');
@@ -348,6 +353,27 @@ export async function imageToolsCases({ cdp, evaluate, click, input, navigate, v
             'The edge without contrast stays on its original guide line');
     }
     assert.ok(Math.hypot(partialB[0].x - cardQuad[0][0], partialB[0].y - cardQuad[0][1]) < 4);
+    await refineCard(highResCard, 3);
+    const highResFit = await evaluate('points');
+    for (const [i, {x, y}] of highResFit.entries()) {
+        assert.ok(Math.hypot(x - cardQuad[i][0] * 3, y - cardQuad[i][1] * 3) < 4,
+            `Native-resolution corner ${i + 1}: ${JSON.stringify(highResFit)}`);
+    }
+    await click('#confirmBtn');
+    await until(() => evaluate('getComputedStyle(document.querySelector("#resultPage")).display !== "none"'), 'native-resolution perspective result');
+    const [cardWidth, cardHeight] = await evaluate('[resultCanvas.width, resultCanvas.height]');
+    assert.ok(cardWidth > 650 && cardHeight > 1000);
+    await click('#downloadBtn');
+    const correctedFile = path.join(downloads, 'perspective-corrected.png');
+    await until(() => existsSync(correctedFile), 'perspective PNG download');
+    const bottomRow = Array.from({ length: 19 }, (_, i) => [Math.round(cardWidth * (0.14 + i * 0.04)), cardHeight - 1]);
+    const corrected = await pixels(await readFile(correctedFile), bottomRow);
+    const cardBlue = [75, 117, 207, 255];
+    for (const [i, pixel] of corrected.pixels.entries()) {
+        assert.ok(pixel.every((channel, j) => Math.abs(channel - cardBlue[j]) <= 6),
+            `The exported PNG bottom edge should stay blue at x=${bottomRow[i][0]}: ${pixel}`);
+    }
+    await click('#backBtn');
     await click('#zoomIn');
     await uploadTo('#uploadInput', [flatPhoto]);
     await until(() => evaluate('img.src && zoom === 1 && document.querySelector("#autoDetectBtn").disabled'), 'new picture resets rough selection');
@@ -359,7 +385,7 @@ export async function imageToolsCases({ cdp, evaluate, click, input, navigate, v
     assert.match(await evaluate('document.querySelector("#toast").textContent'), /保留原框/);
     await click('#resetBtn');
     assert.equal(await evaluate('document.querySelector("#autoDetectBtn").disabled'), true);
-    console.log('PASS: guided perspective refinement, rotated multicolor card, partial edges, and no-edge fallback.');
+    console.log('PASS: guided perspective refinement, partial edges, native-resolution fitting and clean border pixels in the PNG export.');
 
     await navigate('tools/quadrilateral-blur/index.html');
     await uploadTo('#fileInput', [pattern]);

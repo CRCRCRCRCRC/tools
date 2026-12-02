@@ -699,6 +699,9 @@ body { display: block; }
 .btn:hover:not(:disabled) { background: var(--soft-green); }
 .autoBtn { background: var(--soft-green); border-color: #d0ddc6; }
 .refine-help { flex: none; margin: 0; padding: 7px 14px; color: var(--muted); font-size: 14px; }
+.refine-help:not([hidden]) { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 5px 14px; }
+.sleeve-option { display: inline-flex; align-items: center; gap: 6px; min-height: 26px; cursor: pointer; }
+.sleeve-option input { width: 16px; height: 16px; margin: 0; accent-color: var(--green); }
 #stage { background: repeating-conic-gradient(#edf0e8 0 25%, #fcfdfb 0 50%) 0 / 18px 18px; }
 #bottomBar { background: #fff; border-top: 1px solid var(--border); }
 .confirmBtn, .downloadBtn { background: var(--green); color: #fff; border-radius: 9px; }
@@ -784,7 +787,10 @@ body.embed .advanced-shell { width: 100%; height: 100dvh; max-height: none; min-
   </div>
 
 
-  <p id="refineHelp" class="refine-help" hidden>先拖曳四角粗框，再按「精準貼邊」。</p>
+  <div id="refineHelp" class="refine-help" hidden>
+    <span>先粗框，再按「精準貼邊」。</span>
+    <label class="sleeve-option"><input id="sleeveInner" type="checkbox">卡套內緣</label>
+  </div>
 
   <div id="stage">
 
@@ -984,7 +990,7 @@ body.embed .advanced-shell { width: 100%; height: 100dvh; max-height: none; min-
 
 <footer class="site-footer"><a class="footer-brand" href="../../index.html">萬能工具箱</a><a href="../../index.html#all-tools">所有工具 →</a></footer>
 
-<script src="refine.js?v=2"></script>
+<script src="refine.js?v=4"></script>
 <script>
 
 /* =========================================================
@@ -1167,6 +1173,7 @@ let draggedPoint =
   -1;
 
 let dragStartPoint = null;
+let previousRefinement = null;
 
 
 let dragPointerId =
@@ -1769,24 +1776,13 @@ function resetPoints(){
 
   autoDetectBtn.disabled = true;
   dragStartPoint = null;
+  previousRefinement = null;
 
 
-  const padX =
-    (
-      img.naturalWidth -
-      1
-    )
-    *
-    .07;
+  const padX = img.naturalWidth * 0.07;
 
 
-  const padY =
-    (
-      img.naturalHeight -
-      1
-    )
-    *
-    .07;
+  const padY = img.naturalHeight * 0.07;
 
 
   points = [
@@ -1803,7 +1799,6 @@ function resetPoints(){
     {
       x:
         img.naturalWidth -
-        1 -
         padX,
 
       y:
@@ -1814,12 +1809,10 @@ function resetPoints(){
     {
       x:
         img.naturalWidth -
-        1 -
         padX,
 
       y:
         img.naturalHeight -
-        1 -
         padY
     },
 
@@ -1830,7 +1823,6 @@ function resetPoints(){
 
       y:
         img.naturalHeight -
-        1 -
         padY
     }
 
@@ -2694,8 +2686,7 @@ canvas.addEventListener(
 
           0,
 
-          img.naturalWidth -
-          1
+          img.naturalWidth
 
         );
 
@@ -2707,8 +2698,7 @@ canvas.addEventListener(
 
           0,
 
-          img.naturalHeight -
-          1
+          img.naturalHeight
 
         );
 
@@ -2815,6 +2805,7 @@ function endPointer(e){
   ){
 
     if (dragStartPoint && pointDistance(dragStartPoint, points[draggedPoint]) > 0.5) {
+      previousRefinement = null;
       autoDetectBtn.disabled = false;
     }
     dragStartPoint = null;
@@ -3292,23 +3283,30 @@ autoDetectBtn.onclick = async () => {
   }
 
   const source = img;
-  const guide = points;
+  const current = points;
+  const guide = previousRefinement?.result === current ? previousRefinement.guide : current;
+  const preferSleeveInner = document.getElementById("sleeveInner").checked;
   let refined = null;
   autoDetectBtn.disabled = true;
   showLoading("正在比對框線附近的邊緣…");
 
   try {
     await allowPaint();
-    if (img !== source || points !== guide) return;
-    const result = refinePerspectiveQuad(source, guide);
+    if (img !== source || points !== current) return;
+    const result = refinePerspectiveQuad(source, guide, preferSleeveInner);
+    if (preferSleeveInner && !result?.usedInner) {
+      showToast("沒找到可靠的卡套內緣，已保留目前的框。");
+      return;
+    }
     if (!result) {
       showToast("框線附近的邊緣不夠清楚，已保留原框。");
       return;
     }
     refined = result.points;
     points = refined;
+    previousRefinement = { guide, result: refined };
     draw();
-    showToast(result.edgeCount === 4
+    showToast(result.usedInner ? "已優先貼齊卡片內緣。" : result.edgeCount === 4
       ? "已貼齊四邊，可以再微調。"
       : `已貼齊 ${result.edgeCount} 條邊，其餘沿用原框線。`);
   } catch (error) {
@@ -3316,7 +3314,7 @@ autoDetectBtn.onclick = async () => {
     showToast("無法分析這張圖片，已保留原框。");
   } finally {
     hideLoading();
-    if (img === source && (points === guide || points === refined)) {
+    if (img === source && (points === current || points === refined)) {
       autoDetectBtn.disabled = false;
     }
   }
@@ -4108,6 +4106,7 @@ async function rectify(){
       );
 
 
+    // The four points enclose the output rectangle. Its boundary sits outside the pixel centers.
     const destination = [
 
       {
@@ -4118,8 +4117,7 @@ async function rectify(){
 
       {
         x:
-          outputWidth -
-          1,
+          outputWidth,
 
         y:0
       },
@@ -4127,12 +4125,10 @@ async function rectify(){
 
       {
         x:
-          outputWidth -
-          1,
+          outputWidth,
 
         y:
-          outputHeight -
-          1
+          outputHeight
       },
 
 
@@ -4140,8 +4136,7 @@ async function rectify(){
         x:0,
 
         y:
-          outputHeight -
-          1
+          outputHeight
       }
 
     ];
@@ -4178,22 +4173,22 @@ async function rectify(){
       y < outputHeight;
       y++
     ){
-
+      const centerY = y + 0.5;
       for(
         let x = 0;
         x < outputWidth;
         x++
       ){
-
+        const centerX = x + 0.5;
         const denominator =
 
           h31 *
-          x
+          centerX
 
           +
 
           h32 *
-          y
+          centerY
 
           +
 
@@ -4204,12 +4199,12 @@ async function rectify(){
 
           (
             h11 *
-            x
+            centerX
 
             +
 
             h12 *
-            y
+            centerY
 
             +
 
@@ -4224,12 +4219,12 @@ async function rectify(){
 
           (
             h21 *
-            x
+            centerX
 
             +
 
             h22 *
-            y
+            centerY
 
             +
 
@@ -4247,8 +4242,8 @@ async function rectify(){
           sourceCanvas.width,
           sourceCanvas.height,
 
-          sourceX,
-          sourceY,
+          sourceX - 0.5,
+          sourceY - 0.5,
 
           output.data,
 
