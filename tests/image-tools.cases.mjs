@@ -239,6 +239,8 @@ export async function imageToolsCases({ cdp, evaluate, click, input, navigate, v
     await navigate('tools/perspective-correction/index.html');
     const targetQuad = [[244, 129], [597, 174], [551, 460], [205, 421]];
     const cardQuad = [[228, 181], [422, 42], [683, 311], [478, 493]];
+    const sleeveQuad = [[241, 81], [557, 63], [561, 541], [253, 547]];
+    const sleevedCardQuad = [[255, 81], [543, 64], [548, 541], [268, 547]];
     const perspectiveFixtures = await evaluate(`(() => {
         const canvas = document.createElement('canvas');
         canvas.width = 800; canvas.height = 600;
@@ -257,10 +259,13 @@ export async function imageToolsCases({ cdp, evaluate, click, input, navigate, v
         const cardCorners = ${JSON.stringify(cardQuad)};
         const mix = (a, b, t) => a.map((value, i) => value + (b[i] - value) * t);
         const at = (u, v) => mix(mix(cardCorners[0], cardCorners[1], u), mix(cardCorners[3], cardCorners[2], u), v);
-        function region(u, v, right, bottom, color) {
-            ctx.beginPath(); ctx.moveTo(...at(u, v)); ctx.lineTo(...at(right, v));
-            ctx.lineTo(...at(right, bottom)); ctx.lineTo(...at(u, bottom));
+        function fillPolygon(corners, color) {
+            ctx.beginPath(); ctx.moveTo(...corners[0]);
+            for (const point of corners.slice(1)) ctx.lineTo(...point);
             ctx.closePath(); ctx.fillStyle = color; ctx.fill();
+        }
+        function region(u, v, right, bottom, color) {
+            fillPolygon([at(u, v), at(right, v), at(right, bottom), at(u, bottom)], color);
         }
         function card(missingRight, scale = 1) {
             canvas.width = 800 * scale; canvas.height = 600 * scale;
@@ -283,19 +288,41 @@ export async function imageToolsCases({ cdp, evaluate, click, input, navigate, v
             ctx.restore();
             return canvas.toDataURL().split(',')[1];
         }
-        return { flat, target, multicolor: card(false), partial: card(true), highRes: card(false, 3) };
+        function sleeve(brightPlastic) {
+            canvas.width = 800; canvas.height = 600;
+            ctx.fillStyle = '#272c32'; ctx.fillRect(0, 0, 800, 600);
+            for (let i = 0; i < 90; i++) {
+                ctx.fillStyle = i % 2 ? '#2c3037' : '#23292d';
+                ctx.fillRect(i * 9, 0, 2, 600);
+            }
+            fillPolygon(${JSON.stringify(sleeveQuad)}, brightPlastic ? '#757e84' : '#3c464e');
+            ctx.lineWidth = 1.5; ctx.strokeStyle = '#c3c9c9'; ctx.stroke();
+            const corners = ${JSON.stringify(sleevedCardQuad)};
+            fillPolygon(corners, brightPlastic ? '#a6a897' : '#d4cbb8');
+            ctx.save(); ctx.clip();
+            ctx.fillStyle = '#554245'; ctx.beginPath(); ctx.ellipse(414, 260, 102, 162, -.08, 0, 2 * Math.PI); ctx.fill();
+            ctx.fillStyle = '#303844'; ctx.beginPath(); ctx.ellipse(400, 440, 116, 105, .13, 0, 2 * Math.PI); ctx.fill();
+            ctx.restore();
+            return canvas.toDataURL().split(',')[1];
+        }
+        return { flat, target, multicolor: card(false), partial: card(true), highRes: card(false, 3),
+            clearSleeve: sleeve(false), brightSleeve: sleeve(true) };
     })()`);
     const targetPhoto = path.join(temporary, 'perspective-target.png');
     const flatPhoto = path.join(temporary, 'perspective-flat.png');
     const multicolorCard = path.join(temporary, 'perspective-multicolor-card.png');
     const partialCard = path.join(temporary, 'perspective-partial-card.png');
     const highResCard = path.join(temporary, 'perspective-high-res-card.png');
+    const clearSleeve = path.join(temporary, 'perspective-clear-sleeve.png');
+    const brightSleeve = path.join(temporary, 'perspective-bright-sleeve.png');
     await Promise.all([
         writeFile(targetPhoto, Buffer.from(perspectiveFixtures.target, 'base64')),
         writeFile(flatPhoto, Buffer.from(perspectiveFixtures.flat, 'base64')),
         writeFile(multicolorCard, Buffer.from(perspectiveFixtures.multicolor, 'base64')),
         writeFile(partialCard, Buffer.from(perspectiveFixtures.partial, 'base64')),
-        writeFile(highResCard, Buffer.from(perspectiveFixtures.highRes, 'base64'))
+        writeFile(highResCard, Buffer.from(perspectiveFixtures.highRes, 'base64')),
+        writeFile(clearSleeve, Buffer.from(perspectiveFixtures.clearSleeve, 'base64')),
+        writeFile(brightSleeve, Buffer.from(perspectiveFixtures.brightSleeve, 'base64'))
     ]);
     await uploadTo('#uploadInput', [targetPhoto]);
     await until(() => evaluate('!document.querySelector("#resetBtn").disabled && document.querySelector("#editCanvas").width > 0'), 'perspective image');
@@ -328,11 +355,11 @@ export async function imageToolsCases({ cdp, evaluate, click, input, navigate, v
     await until(() => evaluate('getComputedStyle(document.querySelector("#resultPage")).display !== "none" && document.querySelector("#resultCanvas").width > 330'), 'rectified local selection');
     await click('#backBtn');
     const roughCard = [[214, 180], [421, 30], [697, 311], [480, 505]];
-    async function refineCard(file, scale = 1) {
+    async function refineCard(file, scale = 1, guide = roughCard) {
         const previousUrl = await evaluate('img.src');
         await uploadTo('#uploadInput', [file]);
         await until(() => evaluate(`img.src !== ${JSON.stringify(previousUrl)} && document.querySelector('#autoDetectBtn').disabled`), 'card loaded');
-        for (const [i, [x, y]] of roughCard.entries()) await movePerspectiveCorner(i, [x * scale, y * scale]);
+        for (const [i, [x, y]] of guide.entries()) await movePerspectiveCorner(i, [x * scale, y * scale]);
         const original = await evaluate('points');
         await click('#autoDetectBtn');
         await until(() => evaluate('!document.querySelector("#autoDetectBtn").disabled'), 'card edge fitting');
@@ -374,6 +401,27 @@ export async function imageToolsCases({ cdp, evaluate, click, input, navigate, v
             `The exported PNG bottom edge should stay blue at x=${bottomRow[i][0]}: ${pixel}`);
     }
     await click('#backBtn');
+    async function assertSleevedCard() {
+        const actual = await evaluate('points');
+        for (const [i, {x, y}] of actual.entries()) {
+            assert.ok(Math.hypot(x - sleevedCardQuad[i][0], y - sleevedCardQuad[i][1]) < 5,
+                `The frame should follow the card inside the sleeve: ${JSON.stringify(actual)}`);
+        }
+        return actual;
+    }
+    await refineCard(clearSleeve, 1, sleeveQuad);
+    await assertSleevedCard();
+    assert.match(await evaluate('document.querySelector("#toast").textContent'), /卡片內緣/);
+    await screenshot('perspective-sleeve-preview', true);
+    await refineCard(brightSleeve, 1, sleeveQuad);
+    await click('#sleeveInner');
+    await click('#autoDetectBtn');
+    await until(() => evaluate('!document.querySelector("#autoDetectBtn").disabled'), 'explicit sleeve inner edge');
+    const innerFrame = await assertSleevedCard();
+    await click('#autoDetectBtn');
+    await until(() => evaluate('!document.querySelector("#autoDetectBtn").disabled'), 'same sleeve refinement again');
+    assert.deepEqual(await evaluate('points'), innerFrame, 'Repeated fitting reuses the rough frame');
+    await click('#sleeveInner');
     await click('#zoomIn');
     await uploadTo('#uploadInput', [flatPhoto]);
     await until(() => evaluate('img.src && zoom === 1 && document.querySelector("#autoDetectBtn").disabled'), 'new picture resets rough selection');
@@ -385,7 +433,7 @@ export async function imageToolsCases({ cdp, evaluate, click, input, navigate, v
     assert.match(await evaluate('document.querySelector("#toast").textContent'), /保留原框/);
     await click('#resetBtn');
     assert.equal(await evaluate('document.querySelector("#autoDetectBtn").disabled'), true);
-    console.log('PASS: guided perspective refinement, partial edges, native-resolution fitting and clean border pixels in the PNG export.');
+    console.log('PASS: guided perspective fitting, card edges inside a sleeve, and clean border pixels in the PNG export.');
 
     await navigate('tools/quadrilateral-blur/index.html');
     await uploadTo('#fileInput', [pattern]);
