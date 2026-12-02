@@ -16,12 +16,13 @@ function refinePerspectiveQuad(image, guide, preferSleeveInner = false) {
 
     const { width, height } = analysis;
     const pixels = ctx.getImageData(0, 0, width, height).data;
-    const contrast = makePerspectiveContrast(pixels, width, height);
+    const { contrast, sample } = makePerspectiveSampler(pixels, width, height);
 
     const scaleX = width / (right - left);
     const scaleY = height / (bottom - top);
     // Canvas coordinates describe pixel boundaries. The analysis buffer is indexed by pixel centers.
-    const rough = guide.map(({ x, y }) => ({ x: (x - left) * scaleX - 0.5, y: (y - top) * scaleY - 0.5 }));
+    const toAnalysis = ({ x, y }) => ({ x: (x - left) * scaleX - 0.5, y: (y - top) * scaleY - 0.5 });
+    const rough = guide.map(toAnalysis);
     const radius = Math.max(4, Math.round(band * scale));
     const roughLines = guide.map((point, i) => perspectiveLine(point, guide[(i + 1) % 4]));
     const winding = Math.sign(cross(guide[0], guide[1], guide[2]));
@@ -62,15 +63,19 @@ function refinePerspectiveQuad(image, guide, preferSleeveInner = false) {
     const innerSides = sleeveInnerSides(edges.map((edge, i) => best.mask & (1 << i) ? edge : null), preferSleeveInner);
     const innerLines = best.lines.map((line, i) => innerSides.has(i) ? sourceLine(edges[i].inner.line) : line);
     const innerPoints = innerSides.size ? safeCorners(innerLines) : null;
-    const fittedPoints = innerPoints ?? best.points;
+    const jointPoints = !preferSleeveInner && !innerPoints
+        ? fitPerspectiveOutline(contrast, sample, rough, radius, winding, best.points.map(toAnalysis), best.edgeCount,
+            lines => safeCorners(lines.map(sourceLine)))
+        : null;
+    const fittedPoints = innerPoints ?? jointPoints ?? best.points;
     const detailRadius = clamp(Math.ceil(2 / scale) + 2, 4, 12);
     const detailLines = best.lines.map((line, i) => {
-        if (!(best.mask & (1 << i))) return line;
+        if (!jointPoints && !(best.mask & (1 << i))) return line;
         const radius = innerPoints && innerSides.has(i)
             ? clamp(Math.floor(edges[i].inner.gap * 0.45 / scale), 2, detailRadius) : detailRadius;
         return refinePerspectiveLine(image, fittedPoints[i], fittedPoints[(i + 1) % 4], radius, winding);
     });
-    return { points: safeCorners(detailLines) ?? fittedPoints, edgeCount: best.edgeCount,
+    return { points: safeCorners(detailLines) ?? fittedPoints, edgeCount: jointPoints ? 4 : best.edgeCount,
         usedInner: Boolean(innerPoints) };
 }
 
@@ -92,7 +97,85 @@ function sleeveInnerSides(edges, explicit) {
     return selected;
 }
 
-function makePerspectiveContrast(pixels, width, height) {
+function fitPerspectiveOutline(contrast, sample, guide, radius, winding, baseline, baselineCount, sourceCorners) {
+    const candidates = guide.map((point, i) => findPerspectiveEdge(contrast, point, guide[(i + 1) % 4], radius, { outline: winding }));
+    if (candidates.some(lines => !lines?.length)) return null;
+    const depth = clamp(radius * 0.12, 3, 10);
+    const baselineFit = scorePerspectiveOutline(contrast, sample, baseline, depth, winding);
+    const movement = points => points.reduce((sum, point, i) => sum + pointDistance(point, guide[i]), 0) / (4 * radius);
+    let best = null;
+    let score = baselineFit ? baselineFit.score - 0.18 * movement(baseline) + 0.06 : 0;
+    for (const top of candidates[0]) {
+        for (const right of candidates[1]) {
+            for (const bottom of candidates[2]) {
+                for (const left of candidates[3]) {
+                    const edges = [top, right, bottom, left];
+                    if (edges.filter(edge => edge.distance < radius * 0.5).length < 2) continue;
+                    const tightSides = edges.filter(edge => edge.distance < radius * 0.45).length;
+                    if (tightSides >= 3 && edges.some(edge => edge.distance > radius)) continue;
+                    const lines = edges.map(edge => edge.line);
+                    const result = sourceCorners(lines);
+                    if (!result) continue;
+                    const quad = intersectPerspectiveLines(lines);
+                    const fit = scorePerspectiveOutline(contrast, sample, quad, depth, winding);
+                    if (!fit || fit.exterior < (baselineCount === 4 ? 0.64 : 0.70)) continue;
+                    const quality = fit.score - 0.18 * movement(quad);
+                    if (quality > score) {
+                        best = result;
+                        score = quality;
+                    }
+                }
+            }
+        }
+    }
+    return best;
+}
+
+function scorePerspectiveOutline(contrast, sample, quad, depth, winding) {
+    const outsideColors = [];
+    const rgb = new Float32Array(4);
+    let strength = 0;
+    let count = 0;
+    for (let i = 0; i < 4; i++) {
+        const a = quad[i];
+        const b = quad[(i + 1) % 4];
+        const length = pointDistance(a, b);
+        if (length < 12) return null;
+        const nx = winding * (a.y - b.y) / length;
+        const ny = winding * (b.x - a.x) / length;
+        let first = 0;
+        let second = 0;
+        const colors = [];
+        for (let j = 0; j < 16; j++) {
+            const t = 0.10 + 0.8 * j / 15;
+            const x = a.x + t * (b.x - a.x);
+            const y = a.y + t * (b.y - a.y);
+            const edge = contrast(x, y, 2 * nx, 2 * ny);
+            const broad = contrast(x, y, depth * nx, depth * ny);
+            if (edge >= 8 && broad >= 12) {
+                if (j < 8) first++;
+                else second++;
+                strength += Math.min(broad / 80, 1);
+                count++;
+            }
+            if (sample(x - nx * (depth + 1), y - ny * (depth + 1), rgb)) colors.push(rgb.slice(0, 3));
+        }
+        // Check the proposed segment at its own intersections, including both halves of the side.
+        if (first < 4 || second < 4 || first + second < 10 || colors.length < 10) return null;
+        outsideColors.push(colors);
+    }
+
+    const allColors = outsideColors.flat();
+    const median = [0, 1, 2].map(channel => allColors.map(rgb => rgb[channel]).sort((a, b) => a - b)[Math.floor(allColors.length / 2)]);
+    const similarity = outsideColors.map(colors => colors.reduce((sum, rgb) => {
+        const difference = Math.hypot(rgb[0] - median[0], rgb[1] - median[1], rgb[2] - median[2]) / Math.sqrt(3);
+        return sum + Math.max(0, 1 - difference / 65);
+    }, 0) / colors.length);
+    const exterior = (Math.min(...similarity) + similarity.reduce((sum, value) => sum + value, 0) / 4) / 2;
+    return { score: 0.75 * exterior + 0.55 * (count / 64) + 0.22 * (strength / count), exterior };
+}
+
+function makePerspectiveSampler(pixels, width, height) {
     const stride = width * 4;
     const before = new Float32Array(4);
     const after = new Float32Array(4);
@@ -111,14 +194,15 @@ function makePerspectiveContrast(pixels, width, height) {
         }
         return true;
     }
-    return (x, y, dx, dy) => {
+    function contrast(x, y, dx, dy) {
         if (!sample(x - dx, y - dy, before) || !sample(x + dx, y + dy, after)) return NaN;
         const r = after[0] - before[0];
         const g = after[1] - before[1];
         const b = after[2] - before[2];
         const alpha = after[3] - before[3];
         return Math.sqrt((r * r + g * g + b * b + alpha * alpha) / 3);
-    };
+    }
+    return { sample, contrast };
 }
 
 function perspectiveLine(p, q) {
@@ -155,7 +239,7 @@ function refinePerspectiveLine(image, start, end, radius, winding) {
         center - nx * start.x - ny * start.y);
     ctx.drawImage(image, 0, 0);
     const pixels = ctx.getImageData(0, 0, strip.width, strip.height).data;
-    const contrast = makePerspectiveContrast(pixels, strip.width, strip.height);
+    const { contrast } = makePerspectiveSampler(pixels, strip.width, strip.height);
     const y = center - 0.5;
     const fit = findPerspectiveEdge(contrast, { x: -0.5, y }, { x: strip.width - 0.5, y }, radius, { inward: winding });
 
@@ -167,7 +251,7 @@ function refinePerspectiveLine(image, start, end, radius, winding) {
         { x: end.x + far * nx, y: end.y + far * ny });
 }
 
-function findPerspectiveEdge(measureContrast, start, end, radius, { inward = 0, sleeve = 0 } = {}) {
+function findPerspectiveEdge(measureContrast, start, end, radius, { inward = 0, sleeve = 0, outline = 0 } = {}) {
     const length = pointDistance(start, end);
     if (length < 12) return null;
     const nx = (start.y - end.y) / length;
@@ -176,6 +260,9 @@ function findPerspectiveEdge(measureContrast, start, end, radius, { inward = 0, 
     const profiles = [];
     const step = inward ? 0.5 : 1;
     const samples = Math.round(radius / step);
+    const wideSamples = outline ? Math.round(samples * 2.25) : samples;
+    const firstSample = outline < 0 ? -wideSamples : -samples;
+    const lastSample = outline > 0 ? wideSamples : samples;
     const sharpDistance = inward ? 0.85 : 1.25;
 
     // Collect contrast peaks along cross-sections of the rough side, away from its corners.
@@ -184,7 +271,7 @@ function findPerspectiveEdge(measureContrast, start, end, radius, { inward = 0, 
         const x = start.x + (end.x - start.x) * t;
         const y = start.y + (end.y - start.y) * t;
         const contrast = [];
-        for (let i = -samples - 1; i <= samples + 1; i++) {
+        for (let i = firstSample - 1; i <= lastSample + 1; i++) {
             const offset = i * step;
             const sampleX = x + nx * offset;
             const sampleY = y + ny * offset;
@@ -199,12 +286,13 @@ function findPerspectiveEdge(measureContrast, start, end, radius, { inward = 0, 
             const later = contrast[i + 1];
             if (!(strength >= 7 && strength > earlier && strength >= later)) continue;
             const shift = 0.5 * (earlier - later) / (earlier + later - 2 * strength);
-            const offset = (i - samples - 1 + shift) * step;
-            const rank = Math.min(strength, 48) * (1 - 0.45 * Math.abs(offset) / radius);
+            const offset = (i + firstSample - 1 + shift) * step;
+            const reach = outline * offset > 0 ? wideSamples : samples;
+            const rank = Math.min(strength, 48) * (1 - 0.45 * Math.abs(offset) / (reach * step));
             peaks.push({ offset, strength, rank });
         }
         peaks.sort((a, b) => b.rank - a.rank);
-        profiles.push({ t, peaks: peaks.slice(0, 7) });
+        profiles.push({ t, peaks: peaks.slice(0, outline ? 10 : 7) });
     }
 
     const tolerance = inward ? 1.1 : clamp(length * 0.004, 1.5, 3);
@@ -213,6 +301,15 @@ function findPerspectiveEdge(measureContrast, start, end, radius, { inward = 0, 
         const p = { x: start.x + nx * offset, y: start.y + ny * offset };
         const q = { x: end.x + nx * (offset + slope), y: end.y + ny * (offset + slope) };
         return { ...fit, line: perspectiveLine(p, q) };
+    }
+
+    if (outline) {
+        function withinSearch(offset, slope) {
+            const near = outline * offset;
+            const far = outline * (offset + slope);
+            return Math.min(near, far) >= -radius - tolerance && Math.max(near, far) <= wideSamples + tolerance;
+        }
+        return fitPerspectiveProfiles(profiles, wideSamples, tolerance, 0, withinSearch, 5).map(withLine);
     }
 
     const fit = fitPerspectiveProfiles(profiles, radius, tolerance, inward);
@@ -248,9 +345,9 @@ function findPerspectiveEdge(measureContrast, start, end, radius, { inward = 0, 
     return edge;
 }
 
-function fitPerspectiveProfiles(profiles, radius, tolerance, inward, accepts = () => true) {
+function fitPerspectiveProfiles(profiles, radius, tolerance, inward, accepts = () => true, maxLines = 1) {
     const count = profiles.length;
-    let best = null;
+    const best = [];
     const stride = Math.max(1, Math.floor(count / 18));
     // Photo borders can alternate between light-on-dark and dark-on-light along the same line.
     for (let i = 0; i < count / 3; i += stride) {
@@ -268,30 +365,37 @@ function fitPerspectiveProfiles(profiles, radius, tolerance, inward, accepts = (
                     const distance = (Math.abs(offset) + Math.abs(offset + slope)) / (2 * radius);
                     const inside = inward * (offset + slope / 2) / radius;
                     const score = support.score + count * (inward ? 0.28 * inside - 0.20 * distance : -0.55 * distance);
-                    if (!best || score > best.score) best = { score, matches: support.matches };
+                    if (best.length === maxLines && score <= best.at(-1).score) continue;
+                    const duplicate = best.findIndex(line => Math.max(Math.abs(offset - line.offset),
+                        Math.abs(offset + slope - line.offset - line.slope)) < tolerance * 3);
+                    if (duplicate >= 0 && best[duplicate].score >= score) continue;
+                    if (duplicate >= 0) best.splice(duplicate, 1);
+                    best.push({ score, offset, slope, matches: support.matches });
+                    best.sort((a, b) => b.score - a.score);
+                    if (best.length > maxLines) best.pop();
                 }
             }
         }
     }
-    if (!best) return null;
-
-    // Fit to the supported peaks for a less noisy intersection at each corner.
-    let sumT = 0;
-    let sumD = 0;
-    let sumTT = 0;
-    let sumTD = 0;
-    const n = best.matches.length;
-    for (const { t, offset } of best.matches) {
-        sumT += t;
-        sumD += offset;
-        sumTT += t * t;
-        sumTD += t * offset;
-    }
-    const slope = (n * sumTD - sumT * sumD) / (n * sumTT - sumT * sumT);
-    const offset = (sumD - slope * sumT) / n;
-    if (Math.max(Math.abs(offset), Math.abs(offset + slope)) > radius + tolerance || !accepts(offset, slope)) return null;
-    const distance = (Math.abs(offset) + Math.abs(offset + slope)) / 2;
-    return { confidence: best.score / count, distance, offset, slope };
+    // Refit each distinct line to the supporting peaks.
+    const fitted = best.flatMap(({ score, matches }) => {
+        let sumT = 0;
+        let sumD = 0;
+        let sumTT = 0;
+        let sumTD = 0;
+        const n = matches.length;
+        for (const { t, offset } of matches) {
+            sumT += t;
+            sumD += offset;
+            sumTT += t * t;
+            sumTD += t * offset;
+        }
+        const slope = (n * sumTD - sumT * sumD) / (n * sumTT - sumT * sumT);
+        const offset = (sumD - slope * sumT) / n;
+        if (Math.max(Math.abs(offset), Math.abs(offset + slope)) > radius + tolerance || !accepts(offset, slope)) return [];
+        return [{ confidence: score / count, distance: (Math.abs(offset) + Math.abs(offset + slope)) / 2, offset, slope }];
+    });
+    return maxLines === 1 ? fitted[0] ?? null : fitted;
 }
 
 function perspectiveEdgeSupport(profiles, offset, slope, tolerance) {

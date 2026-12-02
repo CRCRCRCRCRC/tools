@@ -990,7 +990,7 @@ body.embed .advanced-shell { width: 100%; height: 100dvh; max-height: none; min-
 
 <footer class="site-footer"><a class="footer-brand" href="../../index.html">萬能工具箱</a><a href="../../index.html#all-tools">所有工具 →</a></footer>
 
-<script src="refine.js?v=4"></script>
+<script src="refine.js?v=5"></script>
 <script>
 
 /* =========================================================
@@ -3306,9 +3306,9 @@ autoDetectBtn.onclick = async () => {
     points = refined;
     previousRefinement = { guide, result: refined };
     draw();
-    showToast(result.usedInner ? "已優先貼齊卡片內緣。" : result.edgeCount === 4
-      ? "已貼齊四邊，可以再微調。"
-      : `已貼齊 ${result.edgeCount} 條邊，其餘沿用原框線。`);
+    showToast(result.usedInner ? "已優先調整卡片內緣，請確認框線。" : result.edgeCount === 4
+      ? "已調整四邊，請確認框線。"
+      : `只找到 ${result.edgeCount} 條候選邊，其餘沿用原框線。`);
   } catch (error) {
     console.error(error);
     showToast("無法分析這張圖片，已保留原框。");
