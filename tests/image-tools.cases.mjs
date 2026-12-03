@@ -318,6 +318,15 @@ export async function imageToolsCases({ cdp, evaluate, click, input, navigate, v
                 ctx.beginPath(); ctx.moveTo(0, i * 4.8); ctx.lineTo(800, i * 4.8 + 24 * Math.sin(i)); ctx.stroke();
             }
             fillPolygon([[-20, 155], [296, 23], [610, 316], [264, 584]], '#b98043');
+            ctx.save(); ctx.clip();
+            // A real backing can be printed and shaded on several sides of the card.
+            const paper = ctx.createLinearGradient(85, 110, 520, 497);
+            paper.addColorStop(0, '#3e3126');
+            paper.addColorStop(.32, '#65503c');
+            paper.addColorStop(.56, '#b98043');
+            paper.addColorStop(1, '#dcad72');
+            ctx.fillStyle = paper; ctx.fillRect(0, 0, 800, 600);
+            ctx.restore();
             ctx.save(); ctx.translate(105, 147); ctx.rotate(-0.57);
             ctx.font = 'bold 24px sans-serif'; ctx.fillStyle = '#55402b'; ctx.fillText('PHOTO CARD', 0, 0);
             ctx.restore();
@@ -534,6 +543,7 @@ export async function imageToolsCases({ cdp, evaluate, click, input, navigate, v
     await click('#edgeMode');
     await noOverflow('straight-edge controls at 320 px');
     await viewport(1440);
+    await until(() => evaluate('viewW > 1000 && Math.abs(viewH - stage.getBoundingClientRect().height) < 1'), 'desktop edge canvas resize');
     for (const i of [1, 2, 3]) {
         const a = backedCardQuad[i], b = backedCardQuad[(i + 1) % 4];
         await click(`[data-edge="${i}"]`);
@@ -548,6 +558,42 @@ export async function imageToolsCases({ cdp, evaluate, click, input, navigate, v
     }
     await screenshot('perspective-marked-edges', true);
     await click('#edgeMode');
+    if (process.env.PERSPECTIVE_CARD_REGRESSION) {
+        // An optional local original image regression. The photo itself is not stored in the repository.
+        const realCard = path.resolve(process.env.PERSPECTIVE_CARD_REGRESSION);
+        const expected = [[297, 348], [605, 121], [1044, 582], [706, 872]];
+        for (const guide of [
+            [[276, 345], [610, 109], [1126, 588], [714, 893]],
+            [[293, 346], [615, 122], [1065, 579], [706, 886]]
+        ]) {
+            await evaluate('document.querySelector("#uploadInput").value = ""');
+            await refineCard(realCard, 1, guide);
+            const measured = await evaluate('points');
+            for (const [i, { x, y }] of measured.entries()) {
+                assert.ok(Math.hypot(x - expected[i][0], y - expected[i][1]) < 6,
+                    `Original photo should use the print outline: ${JSON.stringify(measured)}`);
+            }
+            console.log('PASS: original photo automatic outline', JSON.stringify(measured));
+        }
+        await screenshot('perspective-original-photo-preview', true);
+        await click('#confirmBtn');
+        await until(() => evaluate('getComputedStyle(document.querySelector("#resultPage")).display !== "none"'), 'original card result');
+        const result = await evaluate(`(() => {
+            const width = resultCanvas.width, height = resultCanvas.height;
+            const differences = [];
+            for (let i = 1; i <= 15; i++) {
+                const x = Math.round(width * (.08 + .84 * i / 16));
+                const bottom = resultCtx.getImageData(x, height - 1, 1, 1).data;
+                const inside = resultCtx.getImageData(x, height - 5, 1, 1).data;
+                differences.push((Math.abs(bottom[0] - inside[0]) + Math.abs(bottom[1] - inside[1]) + Math.abs(bottom[2] - inside[2])) / 3);
+            }
+            return { differences, png: resultCanvas.toDataURL().split(',')[1] };
+        })()`);
+        assert.ok(result.differences.filter(value => value <= 24).length >= 13,
+            `The original PNG bottom row should match the print interior: ${result.differences}`);
+        await writeFile(path.join(temporary, 'perspective-original-photo-corrected.png'), Buffer.from(result.png, 'base64'));
+        await click('#backBtn');
+    }
     await click('#zoomIn');
     await uploadTo('#uploadInput', [flatPhoto]);
     await until(() => evaluate('img.src && zoom === 1 && document.querySelector("#autoDetectBtn").disabled'), 'new picture resets rough selection');

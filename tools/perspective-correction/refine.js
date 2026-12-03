@@ -28,7 +28,8 @@ function refinePerspectiveQuad(image, guide, preferSleeveInner = false) {
     const winding = Math.sign(cross(guide[0], guide[1], guide[2]));
     const edges = rough.map((point, i) => findPerspectiveEdge(contrast, point, rough[(i + 1) % 4], radius, { sleeve: winding }));
     // Three nearby edges indicate a tight guide. A distant fourth edge may be the backing or a shadow.
-    if (edges.filter(edge => edge && edge.distance < radius * 0.45).length >= 3) {
+    const tightGuide = edges.filter(edge => edge && edge.distance < radius * 0.45).length >= 3;
+    if (tightGuide) {
         for (const [i, edge] of edges.entries()) {
             if (edge && edge.distance > radius * 0.64) edges[i] = null;
         }
@@ -63,8 +64,9 @@ function refinePerspectiveQuad(image, guide, preferSleeveInner = false) {
     const innerSides = sleeveInnerSides(edges.map((edge, i) => best.mask & (1 << i) ? edge : null), preferSleeveInner);
     const innerLines = best.lines.map((line, i) => innerSides.has(i) ? sourceLine(edges[i].inner.line) : line);
     const innerPoints = innerSides.size ? safeCorners(innerLines) : null;
+    const needsLocalEvidence = edges.map(edge => tightGuide && !edge);
     const jointPoints = !preferSleeveInner && !innerPoints
-        ? fitPerspectiveOutline(contrast, sample, rough, radius, winding, best.points.map(toAnalysis), best.edgeCount,
+        ? fitPerspectiveOutline(contrast, sample, rough, radius, winding, best.points.map(toAnalysis), needsLocalEvidence,
             lines => safeCorners(lines.map(sourceLine)))
         : null;
     const fittedPoints = innerPoints ?? jointPoints ?? best.points;
@@ -103,8 +105,12 @@ function sleeveInnerSides(edges, explicit) {
     return selected;
 }
 
-function fitPerspectiveOutline(contrast, sample, guide, radius, winding, baseline, baselineCount, sourceCorners) {
+function fitPerspectiveOutline(contrast, sample, guide, radius, winding, baseline, needsLocalEvidence, sourceCorners) {
     const candidates = guide.map((point, i) => findPerspectiveEdge(contrast, point, guide[(i + 1) % 4], radius, { outline: winding }));
+    // A distant line elsewhere on the backing cannot substitute for a missing side of an otherwise tight guide.
+    for (const [i, lines] of candidates.entries()) {
+        if (needsLocalEvidence[i] && lines) candidates[i] = lines.filter(edge => edge.distance <= radius * 0.64);
+    }
     if (candidates.some(lines => !lines?.length)) return null;
     const depth = clamp(radius * 0.12, 3, 10);
     const baselineFit = scorePerspectiveOutline(contrast, sample, baseline, depth, winding);
@@ -124,7 +130,7 @@ function fitPerspectiveOutline(contrast, sample, guide, radius, winding, baselin
                     if (!result) continue;
                     const quad = intersectPerspectiveLines(lines);
                     const fit = scorePerspectiveOutline(contrast, sample, quad, depth, winding);
-                    if (!fit || fit.exterior < (baselineCount === 4 ? 0.64 : 0.70)) continue;
+                    if (!fit) continue;
                     const quality = fit.score - 0.18 * movement(quad);
                     if (quality > score) {
                         best = result;
@@ -140,8 +146,9 @@ function fitPerspectiveOutline(contrast, sample, guide, radius, winding, baselin
 function scorePerspectiveOutline(contrast, sample, quad, depth, winding) {
     const outsideColors = [];
     const rgb = new Float32Array(4);
-    let strength = 0;
+    const sideStrengths = [];
     let count = 0;
+    let junctions = 0;
     for (let i = 0; i < 4; i++) {
         const a = quad[i];
         const b = quad[(i + 1) % 4];
@@ -149,8 +156,10 @@ function scorePerspectiveOutline(contrast, sample, quad, depth, winding) {
         if (length < 12) return null;
         const nx = winding * (a.y - b.y) / length;
         const ny = winding * (b.x - a.x) / length;
+        junctions += perspectiveJunctionSupport(contrast, a, b, length, nx, ny);
         let first = 0;
         let second = 0;
+        let strength = 0;
         const colors = [];
         for (let j = 0; j < 16; j++) {
             const t = 0.10 + 0.8 * j / 15;
@@ -161,13 +170,15 @@ function scorePerspectiveOutline(contrast, sample, quad, depth, winding) {
             if (edge >= 8 && broad >= 12) {
                 if (j < 8) first++;
                 else second++;
-                strength += Math.min(broad / 80, 1);
+                // A nearby shadow can register strongly over a wide span, even when the line itself is faint.
+                strength += Math.min(edge / 65, 1);
                 count++;
             }
             if (sample(x - nx * (depth + 1), y - ny * (depth + 1), rgb)) colors.push(rgb.slice(0, 3));
         }
         // Check the proposed segment at its own intersections, including both halves of the side.
         if (first < 4 || second < 4 || first + second < 10 || colors.length < 10) return null;
+        sideStrengths.push(strength / 16);
         outsideColors.push(colors);
     }
 
@@ -178,7 +189,32 @@ function scorePerspectiveOutline(contrast, sample, quad, depth, winding) {
         return sum + Math.max(0, 1 - difference / 65);
     }, 0) / colors.length);
     const exterior = (Math.min(...similarity) + similarity.reduce((sum, value) => sum + value, 0) / 4) / 2;
-    return { score: 0.75 * exterior + 0.55 * (count / 64) + 0.22 * (strength / count), exterior };
+    // Printing and shadows on the backing can vary around a real card. Use color similarity as a bonus.
+    const meanStrength = sideStrengths.reduce((sum, value) => sum + value, 0) / 4;
+    return { score: 0.30 * exterior + 0.55 * (count / 64) + 0.42 * meanStrength +
+        0.22 * Math.min(...sideStrengths) + 0.42 * junctions / 8 };
+}
+
+function perspectiveJunctionSupport(contrast, a, b, length, nx, ny) {
+    // Check that a side reaches each proposed corner and doesn't keep going well past it.
+    // Sample a little away from the intersection so rounded corners can still agree.
+    const step = clamp(length * 0.06, 8, 24) / length;
+    function sharpness(t) {
+        const edge = contrast(a.x + t * (b.x - a.x), a.y + t * (b.y - a.y), 2 * nx, 2 * ny);
+        return Math.min((edge || 0) / 55, 1);
+    }
+    let score = 0;
+    for (const end of [0, 1]) {
+        let inside = 0;
+        let beyond = 0;
+        for (const weight of [0.65, 1, 1.45]) {
+            const offset = (end ? -1 : 1) * weight * step;
+            inside += sharpness(end + offset);
+            beyond += sharpness(end - offset);
+        }
+        score += Math.max(0, inside - beyond) / 3;
+    }
+    return score;
 }
 
 function makePerspectiveSampler(pixels, width, height) {
